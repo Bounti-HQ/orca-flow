@@ -273,31 +273,56 @@ type Placed = { a: AgentInfo; row: WorkspaceRow }
  */
 export const asleep = (row: WorkspaceRow): boolean => Boolean(row.folderOf) && !row.historical && row.liveTerminals === 0
 
-/** What a lost lead's row says on hover: what happened, and what a click does. */
-export const lostTip = (l: LostLead, coordinator: string) => l.sender
-  ? 'Orca closed this lead when it restarted. Click to restore it: its own conversation, in its run, with its mail working.'
-  : `Orca closed this lead when it restarted. ${coordinator} is asleep: a click opens it, then click again to restore the lead.`
+/** What happened to a lost lead, by how it was lost. */
+const LOST_HOW = { restart: 'Orca closed this lead when it restarted.', stopped: 'This lead was stopped.', closed: 'This lead’s terminal was closed.' }
+
+/** What a lost lead's row says on hover: what happened, and what a click does (Reattach when its task moved on). */
+export const lostTip = (l: LostLead, coordinator: string) => l.movedOn
+  ? `${LOST_HOW[l.cause ?? 'restart']} It is not restored: ${l.movedOn.detail}. ${l.sender
+    ? `Click to reattach it: its own conversation, as a new task in ${coordinator}'s run; the earlier task stays as it is.`
+    : `${coordinator} is asleep: a click opens it, then click again to reattach the lead.`}`
+  : `${LOST_HOW[l.cause ?? 'restart']} ${l.sender
+    ? 'Click to restore it: its own conversation, in its run, with its mail working.'
+    : `${coordinator} is asleep: a click opens it, then click again to restore the lead.`}`
+
+/** Pure: what an unlinked lead's menu leads with: Reattach when its task moved on and it can run, else why not; null for any other row. */
+export function reattachMenuHead(a: AgentInfo): { reattach: true } | { cantReattach: string; tip: string } | null {
+  const r = a.unlinked?.reattach
+  if (!r) return null
+  return 'ok' in r ? { reattach: true } : { cantReattach: `Can't reattach: ${r.why}`, tip: a.unlinked!.detail }
+}
+
+/**
+ * The right side of a lead running without its coordinator link (AgentInfo.unlinked): the reason in
+ * a few words, the whole of it on hover. Relinking and waiting for idle are quiet; a reason that
+ * needs someone (coordinator asleep, run lost, task moved on, two copies, a failed relink) warns.
+ */
+export const unlinkedMark = (u: NonNullable<AgentInfo['unlinked']>) =>
+  `<span class="rstatus unlinked${u.reason === 'busy' || u.reason === 'relinking' ? '' : ' warn'}" data-tip="${esc(u.detail)}" data-tone="warn">${esc(u.label)}</span>`
 
 /** What a lost lead's menu offers on its worktree, read from the worktree's workspace row. */
 export type LostWorkspaceMenu = { id: string; priority: WorkspaceRow['priority']; pr: { number: number; url: string } | null; canRemove: boolean }
 
 /**
  * What the right-click menu of a lost lead's row holds (lostMenu in panel/app.ts), in order: Restore
- * (what a click runs) when its coordinator is awake, else why it cannot yet; then Restore all N when
+ * (what a click runs) when its coordinator is awake, or Reattach when its task moved on, else why it
+ * cannot yet; then Restore all N (never counting moved-on leads) when
  * that coordinator has two or more lost leads. Then Dismiss (always: it takes the lead off the
  * sidebar without restoring it) and, from `row` (the real workspace row of the lead's worktree, null
  * when the worktree is gone), the same worktree actions as a sleeping lead's menu: Priority, Open PR
  * (only when it has one) and Remove worktree (only when canRemove allows it).
  */
 export function lostMenuPlan(l: LostLead, all: LostLead[], coordinator: string, row?: WorkspaceRow | null): {
-  head: { restore: true } | { cantRestore: string; tip: string }
+  head: { restore: true } | { reattach: true } | { cantRestore: string; tip: string }
   restoreAll: { ids: string[]; key: string } | null
   workspace: LostWorkspaceMenu | null
   dismiss: true
 } {
-  const mine = all.filter((x) => x.coordinator === l.coordinator)
+  // Restore all never takes a lead whose task moved on: only its own Reattach does.
+  const mine = all.filter((x) => x.coordinator === l.coordinator && !x.movedOn)
   return {
-    head: l.sender ? { restore: true } : { cantRestore: `Can't restore yet: ${coordinator} is asleep`, tip: lostTip(l, coordinator) },
+    head: l.movedOn ? (l.sender ? { reattach: true } : { cantRestore: `Can't reattach yet: ${coordinator} is asleep`, tip: lostTip(l, coordinator) })
+      : l.sender ? { restore: true } : { cantRestore: `Can't restore yet: ${coordinator} is asleep`, tip: lostTip(l, coordinator) },
     restoreAll: mine.length >= 2 ? { ids: mine.map((x) => x.dispatchId), key: `restore:${l.coordinator}` } : null,
     workspace: row ? { id: row.id, priority: row.priority, pr: row.pr ? { number: row.pr.number, url: row.pr.url } : null, canRemove: canRemove(row) } : null,
     dismiss: true
@@ -1098,7 +1123,7 @@ function agentLine(p: Placed, all: AgentInfo[], coordinators: Coordinator[], sof
   // the age. A worker nested under its lead in the same worktree shows none of them (its lead's row
   // does; the branch's color on the lines groups them); one in a worktree of its own shows that
   // worktree's issue and PR.
-  const right = status ?? (p.row.lostLead ? `<span class="rstatus sleeping">Asleep · ${p.row.lostLead.sender ? 'Restore' : 'open coordinator'}</span>` : asleep(p.row) ? '<span class="rstatus sleeping">Asleep</span>' : reloadMark(ui, p.a.paneKey) + (lead
+  const right = status ?? (p.row.lostLead ? `<span class="rstatus sleeping">Asleep · ${p.row.lostLead.sender ? (p.row.lostLead.movedOn ? 'Reattach' : 'Restore') : 'open coordinator'}</span>` : asleep(p.row) ? '<span class="rstatus sleeping">Asleep</span>' : p.a.unlinked ? unlinkedMark(p.a.unlinked) : reloadMark(ui, p.a.paneKey) + (lead
     ? `${own ? `${chip}${prBadge(p.row.pr)}` : ''}`
     : `${chip}${prBadge(p.row.pr)}${soft && !umbrella ? `<span class="soft">${esc(p.row.repo)}</span>` : ''}<span class="age">${ago(p.row.lastActivityAt, ui.now)}</span>`))
   const cls = `item${indent ? ' indent' : ''}${done ? ' finished' : ''}${current ? ' current' : ''}`
@@ -1109,11 +1134,13 @@ function agentLine(p: Placed, all: AgentInfo[], coordinators: Coordinator[], sof
   // A lead that reported worker_done leaves its worktree ready for cleanup: offer remove on the row.
   // A button cannot hold a button, so this row is a div whose name opens the session.
   // An umbrella's row is a div too: its fold button, with the rollup that stays visible folded, sits beside the name.
+  // So is a lead whose task moved on: Reattach on the row (its menu has it too); a click on its name still opens it.
   const rm = removable(p, all) && !status
-  if (rm || umbrella) {
+  const reattach = Boolean(p.a.unlinked?.reattach && 'ok' in p.a.unlinked.reattach && !status)
+  if (rm || umbrella || reattach) {
     const fold = umbrella ? umbrellaFold(p, ui.folded.has(umbrellaKey(p))) : ''
     const name = esc(nameOf(p.a, p.row))
-    return `<div class="${cls}${umbrella ? ' umbrella' : ''}" ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t" ${openAttrs(p, rm ? undefined : coordinators)} role="button" tabindex="0">${umbrella ? `<span class="umb-name">${name}</span>${umbrellaSum(p, umbrella)}` : name}</span><span class="r">${right}</span>${fold}${rm ? `<button class="act" data-remove="${esc(p.row.id)}" data-target="agent:${esc(p.a.paneKey)}">remove</button>` : ''}</div>`
+    return `<div class="${cls}${umbrella ? ' umbrella' : ''}" ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t" ${openAttrs(p, rm ? undefined : coordinators)} role="button" tabindex="0">${umbrella ? `<span class="umb-name">${name}</span>${umbrellaSum(p, umbrella)}` : name}</span><span class="r">${right}</span>${fold}${reattach ? `<button class="act" data-reattach="${esc(p.a.paneKey)}" data-tip="${esc(p.a.unlinked!.detail)}">Reattach</button>` : ''}${rm ? `<button class="act" data-remove="${esc(p.row.id)}" data-target="agent:${esc(p.a.paneKey)}">remove</button>` : ''}</div>`
   }
   return `<button class="${cls}" ${openAttrs(p, coordinators)} ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t">${esc(nameOf(p.a, p.row))}</span><span class="r">${right}</span></button>`
 }
@@ -1149,7 +1176,7 @@ export function asleepMenuHead(row: WorkspaceRow): { resume: true } | { cantResu
  * coordinator as its tree row does (waking it).
  */
 const openAttrs = (p: Placed, coordinators: Coordinator[] = []) =>
-  p.row.lostLead ? `data-restore="${esc(p.row.lostLead.dispatchId)}" data-tip="${esc(lostTip(p.row.lostLead, coordinatorName(p.row.lostLead.coordinator, coordinators)))}"`
+  p.row.lostLead ? `${p.row.lostLead.movedOn && p.row.lostLead.sender ? 'data-reattach-lost' : 'data-restore'}="${esc(p.row.lostLead.dispatchId)}" data-tip="${esc(lostTip(p.row.lostLead, coordinatorName(p.row.lostLead.coordinator, coordinators)))}"`
   : asleep(p.row) ? (p.row.resumeId ? `data-resume="${esc(p.a.paneKey)}" data-workspace="${esc(p.row.id)}" data-tip="Asleep: click to resume this conversation"` : `aria-disabled="true" data-tip="${esc(NO_RESUME_ID)}"`)
   : p.row.coordinator && p.row.coordinatorMember && p.row.liveTerminals === 0 ? `data-coordinator="${esc(p.row.coordinator)}"`
   : !p.a.terminal && (p.row.coordinatorMember || p.row.folderOf) ? 'disabled data-tip="Exact session unavailable"' : p.row.coordinator && !p.row.coordinatorMember ? `data-coordinator="${esc(p.row.coordinator)}"` : `data-open="${esc(p.row.id)}"${p.a.terminal ? ` data-terminal="${esc(p.a.terminal)}"` : ''}`
@@ -1264,7 +1291,8 @@ function coordinatorBlock({ c, mine, lines: every, auxiliary, lost }: TreeBlock,
  * A coordinator's "Restore all" under its lost leads, when it has two or more: restores every one
  * of them in one click (after the memory check). Per coordinator, as each coordinator restores its own.
  */
-function restoreAll(c: Coordinator & { you?: boolean }, lost: LostLead[], ui: UiState): string {
+function restoreAll(c: Coordinator & { you?: boolean }, given: LostLead[], ui: UiState): string {
+  const lost = given.filter((l) => !l.movedOn)
   if (lost.length < 2) return ''
   const key = `restore:${c.key}`
   const tip = lost.some((l) => !l.sender) ? `${c.you ? 'Their coordinator is' : `${c.name} is`} asleep: a click opens it first.` : `Restore all ${lost.length} leads Orca closed when it restarted, each on its own conversation.`

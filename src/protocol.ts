@@ -88,6 +88,8 @@ export type AgentInfo = {
    */
   model?: { name: string; effort?: string; source: 'seen' | 'asked' | 'default'; /** Provider's display name, for "default". */ provider?: string }
   summary: AgentSummary | null
+  /** Set on a lead running without its coordinator link (src/lost-leads.ts relink): why, in words. */
+  unlinked?: Unlinked
 }
 
 export type WorkspaceRow = {
@@ -338,6 +340,25 @@ export type LostLead = {
   lostAt: number
   /** The live terminal Restore sends from (its run's coordinator); null: that coordinator is asleep. */
   sender: string | null
+  /** How it was lost: Orca's restart (the default), a worker-stop, or its terminal closed. */
+  cause?: 'restart' | 'stopped' | 'closed'
+  /** Its task moved on (retried or settled by someone else): no Restore, only the user's Reattach. */
+  movedOn?: { why: 'settled' | 'retried'; short: string; detail: string; newer?: string; status?: string }
+}
+
+/**
+ * A lead that runs again in a terminal with no Orca dispatch bound (resumed after its process
+ * exited): it cannot reach its coordinator until the sidebar relinks it (src/lost-leads.ts). Set on
+ * its agent; `reason` says why it is not relinked yet, `label` and `detail` say it in words.
+ */
+export type Unlinked = {
+  reason: 'busy' | 'relinking' | 'asleep' | 'fenced' | 'moved_on' | 'elsewhere' | 'failed' | 'not_running'
+  label: string
+  detail: string
+  /** The dead dispatch it last ran under. */
+  dispatchId: string
+  /** Its task moved on: Reattach (the user's click) can run, or why not. */
+  reattach?: { ok: true } | { why: string }
 }
 
 /** One lead's Restore: the new terminal and dispatch, or why it did not come back. */
@@ -350,7 +371,7 @@ export type RestoreOutcome = {
    * reopen its conversation and started a fresh lead with the restart note), `capacity` (no room),
    * `failed` (anything else). `error` says it in words.
    */
-  code?: 'asleep' | 'unbound' | 'workspace' | 'fresh' | 'capacity' | 'failed'
+  code?: 'asleep' | 'unbound' | 'workspace' | 'fresh' | 'capacity' | 'failed' | 'elsewhere'
   error?: string
   /** The coordinator to open for `asleep` and `unbound`. */
   coordinator?: string
@@ -716,7 +737,13 @@ declare module 'orca' {
     /** Puts the lead in `pane` under the lead in `umbrella` (src/umbrella.ts linkPanes), or takes it out from under its umbrella when `umbrella` is absent. */
     'sidebar.umbrella': { input: { pane: string; umbrella?: string }; output: { ok: boolean; error?: string } }
     /** Resumes a closed folder conversation (an Asleep row) by its exact provider id; `starting`: it still starts, shown. */
-    'sidebar.resumeConversation': { input: { workspaceId: string; pane: string }; output: { ok: boolean; error?: string; starting?: boolean } }
+    /**
+     * Reattaches a lead whose task moved on (src/lost-leads.ts reattachPlan): a running unlinked lead by
+     * its pane, or a lost one by its dispatch. Mails its dead dispatch from its coordinator, leaves the
+     * old task as it is, and tells the coordinator.
+     */
+    'sidebar.reattachLead': { input: { pane?: string; dispatchId?: string }; output: { ok: boolean; error?: string; warnings?: string[] } }
+    'sidebar.resumeConversation': { input: { workspaceId: string; pane: string }; output: { ok: boolean; error?: string; starting?: boolean; /** Resumed, but without its coordinator link: why. */ note?: string } }
     /** Removes a worktree after re-checking that it is clean and its PR merged. */
     'sidebar.removeWorktree': { input: { workspaceId: string; force?: boolean }; output: { removed: boolean; reason?: string; branch?: string; dirty?: string[]; waivable?: boolean } }
     /** Creates its folder, instructions and empty membership; first click chooses/starts a provider. */
