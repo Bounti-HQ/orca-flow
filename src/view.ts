@@ -277,6 +277,19 @@ export const lostTip = (l: LostLead, coordinator: string) => l.sender
   : `Orca closed this lead when it restarted. ${coordinator} is asleep: a click opens it, then click again to restore the lead.`
 
 /**
+ * What the right-click menu of a lost lead's row holds (lostMenu in panel/app.ts), in order: Restore
+ * (what a click runs) when its coordinator is awake, else why it cannot yet; then Restore all N when
+ * that coordinator has two or more lost leads. Nothing about a workspace: it stands for none.
+ */
+export function lostMenuPlan(l: LostLead, all: LostLead[], coordinator: string): { head: { restore: true } | { cantRestore: string; tip: string }; restoreAll: { ids: string[]; key: string } | null } {
+  const mine = all.filter((x) => x.coordinator === l.coordinator)
+  return {
+    head: l.sender ? { restore: true } : { cantRestore: `Can't restore yet: ${coordinator} is asleep`, tip: lostTip(l, coordinator) },
+    restoreAll: mine.length >= 2 ? { ids: mine.map((x) => x.dispatchId), key: `restore:${l.coordinator}` } : null
+  }
+}
+
+/**
  * The tree's row for a lead Orca abandoned in a restart (Snapshot.lostLeads): drawn asleep, as a
  * lead, under its coordinator. It stands for no live pane or workspace; a click restores it.
  */
@@ -288,7 +301,7 @@ export function lostRow(l: LostLead): Placed {
   return { a, row }
 }
 
-function coordinatorName(key: string, coordinators: Coordinator[]): string {
+export function coordinatorName(key: string, coordinators: Coordinator[]): string {
   return key === 'you' ? 'You' : (coordinators.find((c) => c.key === key)?.name ?? key)
 }
 
@@ -1100,15 +1113,23 @@ const reviewPr = ({ a, row }: Placed) =>
 /** No saved conversation id: why an Asleep row cannot be clicked (resumeIdOf in worker.ts). */
 export const NO_RESUME_ID = 'Asleep: no saved conversation id was recorded for it, so it cannot be resumed'
 
+/** What the right-click menu of an Asleep row leads with (agentMenu in panel/app.ts): its Resume, or why there is none. */
+export const NO_RESUME_MENU = "Can't resume: no saved conversation"
+export function asleepMenuHead(row: WorkspaceRow): { resume: true } | { cantResume: string; tip: string } | null {
+  if (!asleep(row)) return null
+  return row.resumeId ? { resume: true } : { cantResume: NO_RESUME_MENU, tip: NO_RESUME_ID }
+}
+
 /**
  * What a click on an agent opens: its workspace and, when its terminal is known, its own tab. An
- * Asleep row resumes its exact conversation, or is disabled with the reason when no id is verified.
+ * Asleep row resumes its exact conversation, or is aria-disabled (not `disabled`, which would swallow
+ * the right-click that opens its menu) with the reason when no id is verified.
  * A coordinator's own ask, or its current session's ask once that chat is closed, opens the
  * coordinator as its tree row does (waking it).
  */
 const openAttrs = (p: Placed, coordinators: Coordinator[] = []) =>
   p.row.lostLead ? `data-restore="${esc(p.row.lostLead.dispatchId)}" data-tip="${esc(lostTip(p.row.lostLead, coordinatorName(p.row.lostLead.coordinator, coordinators)))}"`
-  : asleep(p.row) ? (p.row.resumeId ? `data-resume="${esc(p.a.paneKey)}" data-workspace="${esc(p.row.id)}" data-tip="Asleep: click to resume this conversation"` : `disabled data-tip="${esc(NO_RESUME_ID)}"`)
+  : asleep(p.row) ? (p.row.resumeId ? `data-resume="${esc(p.a.paneKey)}" data-workspace="${esc(p.row.id)}" data-tip="Asleep: click to resume this conversation"` : `aria-disabled="true" data-tip="${esc(NO_RESUME_ID)}"`)
   : p.row.coordinator && p.row.coordinatorMember && p.row.liveTerminals === 0 ? `data-coordinator="${esc(p.row.coordinator)}"`
   : !p.a.terminal && (p.row.coordinatorMember || p.row.folderOf) ? 'disabled data-tip="Exact session unavailable"' : p.row.coordinator && !p.row.coordinatorMember ? `data-coordinator="${esc(p.row.coordinator)}"` : `data-open="${esc(p.row.id)}"${p.a.terminal ? ` data-terminal="${esc(p.a.terminal)}"` : ''}`
 

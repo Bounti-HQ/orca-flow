@@ -2,13 +2,13 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 import type { AgentInfo, CockpitStats, Coordinator, CoordinatorProvider, LinearData, LinearIssue, LinearWire, Look, Priority, RestoreOutcome, Snapshot, UpdateState, WakeOutcome, WorkspaceRow } from '../protocol.ts'
-import { goalsOn, asleep, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
+import { goalsOn, asleep, asleepMenuHead, coordinatorName, lostMenuPlan, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators, type GoalView } from '../goals-view.ts'
 import type { GoalAction } from '../goals.ts'
 import { SPEED_UI_KEY, speedUiOf, tokenSpeedSection } from '../token-speed-view.ts'
 import type { UsageMetric } from '../analytics-view.ts'
-import type { AnalyticsView, AnalyticsWindow } from '../protocol.ts'
+import type { AnalyticsView, AnalyticsWindow, LostLead } from '../protocol.ts'
 import type { SpeedRange, TokenSpeedWire } from '../token-speed.ts'
 import { decodeLinear, DEFAULT_DISPLAY, FILTERS, GROUP_NAME, GROUPS, HIDEABLE, LINEAR_MARK, LINEAR_UI_KEY, linearUiOf, sendTargets, SORT_NAME, SORTS, STATE_NAME, toggleProject, viewOf, type Display, type LinearFilter } from '../linear.ts'
 import { accessLine, approvalSummary, versionDelta } from '../approval.ts'
@@ -298,7 +298,8 @@ document.addEventListener('click', (event) => {
     return
   }
   const el = (event.target as Element).closest<HTMLElement>('[data-open],[data-resume],[data-restore],[data-restore-all],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-cockpit]')
-  if (!el) return
+  // An aria-disabled row (an Asleep one with no saved conversation id) keeps its tooltip and menu, and does nothing on click.
+  if (!el || el.closest('[aria-disabled="true"]')) return
   const d = el.dataset
   if (d.handover) {
     const target = `handover:${d.handover}`
@@ -635,6 +636,7 @@ const MI: Record<string, string> = {
   open: '<path d="M7 17 17 7M8 7h9v9"/>',
   flag: '<path d="M5 21V4m0 0h11l-2 4 2 4H5"/>',
   pr: '<circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M6 8.2v7.6M18 15.8V9a3 3 0 0 0-3-3h-4m0 0 2.5-2.5M11 6l2.5 2.5"/>',
+  play: '<path d="M8 5.5v13l10-6.5Z"/>',
   moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/>',
   trash: '<path d="M4 7h16M10 11v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
   shuffle: '<path d="M3 7h3c4 0 5 10 9 10h6m-3-3 3 3-3 3M3 17h3c1.5 0 2.5-1.3 3.4-3M14.6 10C15.5 8.3 16.5 7 18 7h3m-3-3 3 3-3 3"/>',
@@ -858,8 +860,11 @@ const LEVELS: [Priority, string][] = [['P0', 'now'], ['P1', 'today'], ['P2', 'so
 
 function agentMenu(row: WorkspaceRow, a: AgentInfo): MenuItem[] {
   const target = `agent:${a.paneKey}`
-  // Clicking the row already opens it, so the menu holds only what a click can't do.
+  // Clicking an awake row already opens it, so its menu holds only what a click can't do. An Asleep row
+  // leads with the click's Resume (resumeAsleep), or says why there is none.
+  const head = asleepMenuHead(row)
   const items: MenuItem[] = [
+    ...(head ? ['resume' in head ? { label: 'Resume', icon: 'play', run: () => void resumeAsleep(row.id, a.paneKey) } : { header: esc(head.cantResume), tip: head.tip }, 'separator' as const] : []),
     {
       chips: 'Priority', icon: 'flag',
       options: LEVELS.map(([p, word]) => ({
@@ -1092,8 +1097,20 @@ document.addEventListener('contextmenu', (e) => {
   if (kind === 'linear') return openMenu(sendMenu(id), e.clientX, e.clientY, target)
   const row = snap.rows.find((r) => r.agents.some((a) => a.paneKey === id))
   const a = row?.agents.find((x) => x.paneKey === id)
-  if (row && a) openMenu(agentMenu(row, a), e.clientX, e.clientY, target)
+  if (row && a) return openMenu(agentMenu(row, a), e.clientX, e.clientY, target)
+  // A lead Orca abandoned in a restart stands for no row of the snapshot: its own short menu.
+  const lost = snap.lostLeads?.find((l) => `lost:${l.dispatchId}` === id)
+  if (lost) openMenu(lostMenu(lost), e.clientX, e.clientY, target)
 })
+
+/** Restore (what a click on the row runs) or why it cannot yet, then Restore all N; see lostMenuPlan. */
+function lostMenu(l: LostLead): MenuItem[] {
+  const { head, restoreAll } = lostMenuPlan(l, snap?.lostLeads ?? [], coordinatorName(l.coordinator, snap?.coordinators ?? []))
+  return [
+    'restore' in head ? { label: 'Restore', icon: 'restart', run: () => void restoreLeads([l.dispatchId]) } : { header: esc(head.cantRestore), tip: head.tip },
+    ...(restoreAll ? [{ label: `Restore all ${restoreAll.ids.length} leads`, icon: 'restart', run: () => void restoreLeads(restoreAll.ids, restoreAll.key) }] : [])
+  ]
+}
 /** The menu a button opens with a click (its key, as `menuTarget`), or null for anything else. */
 function openerOf(target: EventTarget | null): string | null {
   const el = target instanceof Element ? target.closest<HTMLElement>('[data-ldisplay],[data-lsend],[data-handover],[data-sessions],[data-status],[data-gassign]') : null
