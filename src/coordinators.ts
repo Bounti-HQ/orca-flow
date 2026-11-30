@@ -88,7 +88,12 @@ export type Lineage = {
   dispatchOf?: Map<string, 'open' | 'settled'>
   /** worker pane -> its dispatch id (an open one when it has one), to find how it was routed */
   dispatchIdOf?: Map<string, string>
+  /** worker pane -> that dispatch's run and task, and whether it was kept open (a lead): what the lead ledger records (src/lost-leads.ts) */
+  attemptOf?: Map<string, Attempt>
 }
+
+/** One dispatch of a live worker pane: its run and task, and whether it is kept open after it reports (how leads are started). */
+export type Attempt = { dispatchId: string; runId: string; taskId: string; keptOpen: boolean }
 
 /** Dispatch states after which the agent no longer holds its task: it reported, or was ended. */
 const SETTLED = new Set(['succeeded', 'failed', 'abandoned', 'cancelled', 'canceled', 'stopped'])
@@ -223,7 +228,7 @@ export function writeOwners(owners: Owners, path = OWNERS_FILE): void {
 }
 
 /** Write via a temp file and rename, so a reader never sees half a file. */
-function writeJsonFile(path: string, data: unknown): void {
+export function writeJsonFile(path: string, data: unknown): void {
   mkdirSync(join(path, '..'), { recursive: true })
   const tmp = `${path}.${process.pid}.tmp`
   writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n')
@@ -298,6 +303,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false): Pr
   const dispatcherOf = new Map<string, string>()
   const dispatchOf = new Map<string, 'open' | 'settled'>()
   const dispatchIdOf = new Map<string, string>()
+  const attemptOf = new Map<string, Attempt>()
   const coordinating = new Set<string>()
   for (const r of runs.runs ?? []) {
     const handle: string | null = r.coordinator_handle
@@ -305,7 +311,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false): Pr
     const listed = await run(['orchestration', 'worker-list', '--run', r.id, '--full']).catch(() => null)
     if (!listed) continue
     // The full record names fields differently from the concise one: read both.
-    const rows = (listed.workers ?? []).map((w: any) => ({ terminal: w.terminal ?? w.agentTerminalHandle, state: w.state ?? w.workerState, terminalState: w.terminalState, taskId: w.taskId, dispatchId: w.dispatchId, parentTask: w.projection?.parent?.taskId }))
+    const rows = (listed.workers ?? []).map((w: any) => ({ terminal: w.terminal ?? w.agentTerminalHandle, state: w.state ?? w.workerState, terminalState: w.terminalState, taskId: w.taskId, dispatchId: w.dispatchId, parentTask: w.projection?.parent?.taskId, keptOpen: w.resource?.retainedReason === 'user_requested' }))
     const active = rows.filter((w: any) => w.terminal && w.terminalState !== 'released')
     if (active.length === 0) {
       // A new run gets its first worker a moment after it is created; only an older one is quiet.
@@ -330,6 +336,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false): Pr
       if (dispatchOf.get(pane) !== 'open') {
         dispatchOf.set(pane, SETTLED.has(w.state) ? 'settled' : 'open')
         if (typeof w.dispatchId === 'string') dispatchIdOf.set(pane, w.dispatchId)
+        if (typeof w.dispatchId === 'string' && typeof w.taskId === 'string') attemptOf.set(pane, { dispatchId: w.dispatchId, runId: r.id, taskId: w.taskId, keptOpen: w.keptOpen })
       }
     }
   }
@@ -344,7 +351,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false): Pr
     const dir = dirOfClosed.get(handle)
     if (dir) dirOfTerminal.set(handle, dir)
   }
-  return { dispatcherOf, paneOf, dirOfTerminal, dispatchOf, dispatchIdOf, runs: (runs.runs ?? []).filter((r: any) => r.coordinator_handle).map((r: any) => ({ id: r.id, terminal: r.coordinator_handle })) }
+  return { dispatcherOf, paneOf, dirOfTerminal, dispatchOf, dispatchIdOf, attemptOf, runs: (runs.runs ?? []).filter((r: any) => r.coordinator_handle).map((r: any) => ({ id: r.id, terminal: r.coordinator_handle })) }
 }
 
 /** Changes a coordinator's look in its file, keeping everything else. */
