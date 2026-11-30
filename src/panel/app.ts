@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 import type { AgentInfo, CockpitStats, Coordinator, CoordinatorProvider, LinearData, LinearIssue, LinearWire, Look, Priority, RestoreOutcome, Snapshot, UpdateState, WakeOutcome, WorkspaceRow } from '../protocol.ts'
-import { goalsOn, asleep, asleepMenuHead, coordinatorName, lostMenuPlan, umbrellaMenuPlan, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
+import { goalsOn, asleep, asleepMenuHead, coordinatorName, lostMenuPlan, umbrellaMenuPlan, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators, type GoalView } from '../goals-view.ts'
 import type { GoalAction } from '../goals.ts'
@@ -117,6 +117,7 @@ function paintRows(): void {
   // What asks you, pinned under the tree, so the tree never moves when an ask comes or goes.
   attentionEl.innerHTML = attention
   attentionEl.hidden = !attention
+  attentionEl.classList.toggle('folded', ui.upNextFolded)
   // Bots, between Up next and Linear: one line per bot, folded to its header like Linear.
   botsEl.innerHTML = bots
   botsEl.hidden = !bots
@@ -201,6 +202,11 @@ orca.storage.get(BOTS_UI_KEY).then((stored) => {
   ui.botsFolded = (stored as { folded?: unknown } | null)?.folded === true
   draw()
 }).catch(() => null)
+// Up next's fold comes back from storage the same way; without a saved fold it is open.
+orca.storage.get(UP_NEXT_UI_KEY).then((stored) => {
+  ui.upNextFolded = (stored as { folded?: unknown } | null)?.folded === true
+  draw()
+}).catch(() => null)
 document.addEventListener('visibilitychange', () => readLinear())
 // Analytics (Usage on top, Speed & traffic at the bottom): the worker samples every 30 s and posts each sample; the panel asks once on open and
 // when it shows again. The fold and the 1 h / 24 h range come back from storage.
@@ -255,6 +261,13 @@ document.addEventListener('click', (event) => {
   // Reload skills in every running agent: the scope confirmation names who gets it, then the worker writes the request.
   if ((event.target as Element).closest('[data-reload-skills]')) {
     void reloadSkills('all', 'across all coordinators and your chats', RELOAD_ALL)
+    return
+  }
+  // The Up next section's header folds it; the fold is kept in storage, like Bots'.
+  if ((event.target as Element).closest('[data-ufold]')) {
+    ui.upNextFolded = !ui.upNextFolded
+    void orca.storage.set(UP_NEXT_UI_KEY, { folded: ui.upNextFolded }).catch(() => null)
+    draw()
     return
   }
   // The Bots section's header folds it; the fold is kept in storage.
@@ -913,14 +926,14 @@ function showUmbrellaPicker(a: AgentInfo): void {
 async function removeWorktree(row: WorkspaceRow, target: string): Promise<void> {
   // A worktree can hold several chats; say they all go with it.
   const chats = row.agents.length > 1 ? `Removes ${row.name} and its ${row.agents.length} chats. Their sessions end` : 'Its sessions end'
-  if (!(await confirmAction('remove-worktree', `Remove ${row.name}?`, `${chats} and the checkout is deleted. The branch is kept.`, 'Remove'))) return
+  if (!(await confirmAction('remove-worktree', `Remove ${row.name}?`, `${chats} and the checkout is deleted.${row.branch ? ' The branch is kept.' : ''}`, 'Remove'))) return
   const remove = (force: boolean) => orca.plugin.request('sidebar.removeWorktree', { workspaceId: row.id, force }, { timeoutMs: 200_000 })
   // Set by the first try when what stands in the way can be waived.
-  let waivable = null as { reason: string; branch: string; dirty: string[] } | null
+  let waivable = null as { reason: string; branch: string | null; dirty: string[] } | null
   await inline(target, 'Removing…', 'Removed', async () => {
     const r = await remove(false)
-    if (!r.removed && r.branch && r.reason) {
-      waivable = { reason: r.reason, branch: r.branch, dirty: r.dirty ?? [] }
+    if (!r.removed && r.reason && (r.waivable || r.branch)) {
+      waivable = { reason: r.reason, branch: r.branch ?? null, dirty: r.dirty ?? [] }
       return { ok: true }
     }
     return r
@@ -933,8 +946,10 @@ async function removeWorktree(row: WorkspaceRow, target: string): Promise<void> 
   const lost = dirty.length ? ` Uncommitted changes will be lost: ${files}.` : ''
   const warning = reason === 'PR status unknown' ? `Could not verify the PR status for branch ${branch}.`
     : reason === 'PR head differs' ? `The merged PR has a different head commit from branch ${branch}.`
-    : reason === 'PR not merged' ? `No merged PR was found for branch ${branch}.` : ''
-  const body = `${warning}${lost} The branch and its commits are kept.`.trim()
+    : reason === 'PR not merged' ? `No merged PR was found for branch ${branch}.`
+    : reason === 'commit not on main' ? 'No branch is checked out, and its commit is not on main.' : ''
+  const kept = branch ? ' The branch and its commits are kept.' : reason === 'commit not on main' ? ' Its commit is lost unless another branch or tag holds it.' : ''
+  const body = `${warning}${lost}${kept}`.trim()
   // Losing work is never remembered: this one always asks.
   if (await confirmAction('remove-anyway', `Remove ${row.name} anyway?`, body, 'Remove anyway', 'trash', 'danger', false))
     await inline(target, 'Removing…', 'Removed', () => remove(true))
