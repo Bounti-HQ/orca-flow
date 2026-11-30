@@ -89,8 +89,37 @@ const lostFixture = { ...fixture, coordinators: [lostCoord('bounti', bountiMain)
 const sleepy = (pane, title, resumeId) => row('folder:bounti', agent(pane, 'claude', title, { live: false, state: 'done', terminal: null, coordinator: 'bounti', dispatch: 'open', model: { source: 'seen', name: 'Opus 5.5' }, summary: { title, goal: '', since: '', needs: { type: 'none', ask: '', options: [] }, effort: 'quick', priority: 'P2', role: 'lead', updatedAt: 1 } }), { repo: 'bounti', path: '/fixture/bounti', folderOf: 'bounti', branch: null, main: true, liveTerminals: 0, lastActivityAt: T - 3 * 60 * MIN, ...(resumeId ? { resumeId } : {}) })
 const under = (pane, lead, title) => row(`flow:${pane}`, agent(pane, 'codex', title, { coordinator: 'bounti', leadPane: lead, parentPane: lead, dispatch: 'open', model: { source: 'seen', name: 'GPT-6.2-Astra' } }), { repo: 'bounti', lastActivityAt: T - 4 * MIN })
 const asleepFixture = { ...lostFixture, rows: [...lostFixture.rows, sleepy('sleep-id', 'Sleeping lead with a saved id', 'provider-sleep-id'), under('w-id', 'sleep-id', 'Worker under the resumable lead'), sleepy('sleep-noid', 'Sleeping lead without an id'), under('w-noid', 'sleep-noid', 'Worker under the id-less lead')] }
+// ?unlinked=1: leads running again in a new terminal with no Orca dispatch (src/lost-leads.ts relink), one per
+// reason, through the real classification: relinks when idle, relinking, coordinator asleep, coordinator lost
+// its run, task moved on (Reattach on the row; none while its coordinator is asleep), runs twice, relink failed.
+// Their rows show under orca-flow with the reason on hover.
+const { withUnlinked } = await import('../src/worker.ts')
+const UL = (pane, title, state, over = {}) => {
+  const conversation = { agent: 'claude', id: `conv-${pane}` }
+  const ledger = { [`ctx_${pane}`]: { dispatchId: `ctx_${pane}`, runId: 'run_flow', taskId: `task_${pane}`, coordinator: 'orca-flow', coordinatorHandle: 'term_flow-main', coordinatorPane: null, title, agentType: 'claude', path: `/fixture/orca-flow/${pane}`, paneKey: `old-${pane}`, orcaSession: `old-${pane}`, seen: '2026-11-30', conversation } }
+  const probe = { paneKey: pane, terminal: `term_${pane}`, orcaSession: `session-${pane}`, agentType: 'claude', conversation, state, coordinator: 'you', title }
+  const fact = { state: 'stopped', stage: 'process_stopped', status: 'failed', assignee: `term_old-${pane}`, taskId: `task_${pane}`, runId: 'run_flow', lastError: null, latestOfTask: `ctx_${pane}`, ...over.fact }
+  return LL.classifyUnlinked(LL.unlinkedCandidates([probe], ledger, new Map()), {
+    facts: new Map([[`ctx_${pane}`, fact]]), tasks: new Map([['run_flow', over.tasks ?? [{ id: `task_${pane}`, status: 'blocked' }]]]),
+    live: new Map([[`term_${pane}`, 'tab:' + pane], ...(over.asleep ? [] : [['term_flow-main', 'tab:flow']]), ...(over.live ?? [])]), runs: [{ id: 'run_flow', terminal: 'term_flow-main' }],
+    ledger, coordinators: [], memory: new Map(over.memory ? [[`claude:conv-${pane}`, over.memory]] : []), nameOf: () => 'orca-flow', now: T
+  })
+}
+const unlinkedLeads = [
+  ...UL('ul-busy', 'Working, relinks when idle', 'working'),
+  ...UL('ul-now', 'Idle, being relinked', 'done'),
+  ...UL('ul-asleep', 'Coordinator asleep', 'done', { asleep: true }),
+  ...UL('ul-fenced', 'Coordinator lost its run', 'done', { memory: { failures: 1, at: T - 10_000, sender: 'term_flow-main', code: 'consumer_fenced', error: 'consumer_fenced: not bound to the Run' } }),
+  ...UL('ul-moved', 'Task retried elsewhere', 'done', { tasks: [{ id: 'task_ul-moved', status: 'dispatched', dispatchId: 'ctx_retry' }] }),
+  ...UL('ul-done', 'Task completed, coordinator asleep', 'done', { asleep: true, tasks: [{ id: 'task_ul-done', status: 'completed' }] }),
+  ...UL('ul-twice', 'Same conversation in two tabs', 'done', { fact: { state: 'ready', stage: 'input_accepted', status: 'dispatched', assignee: 'term_other' }, live: [['term_other', 'tab:other']] }),
+  ...UL('ul-failed', 'Last relink failed', 'done', { memory: { failures: 2, at: T - 10_000, sender: 'term_flow-main', code: 'failed', error: 'Orca did not bind a new dispatch (delivery: unknown).' } })
+]
+const ulRows = unlinkedLeads.map((u) => row(`flow:${u.agent.paneKey}`, agent(u.agent.paneKey, 'claude', u.agent.title, { coordinator: 'you', state: u.agent.state, terminal: u.agent.terminal, model: { source: 'seen', name: 'Opus 5.5' }, summary: { title: u.agent.title, goal: '', since: '', needs: { type: 'none', ask: '', options: [] }, effort: 'quick', priority: 'P2', role: 'lead', updatedAt: 1 } }), { repo: 'orca-flow', lastActivityAt: T - 5 * MIN }))
+const unlinkedFixture = { ...fixture, coordinators: [lostCoord('orca-flow', flowMain)], rows: withUnlinked(ulRows, unlinkedLeads) }
+if (unlinkedLeads.length !== 8) throw new Error(`Unlinked preview expected 8 leads, got ${unlinkedLeads.length}`)
 const bridge = `<script>
-const fixture = new URLSearchParams(location.search).has('asleep') ? ${JSON.stringify(asleepFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
+const fixture = new URLSearchParams(location.search).has('unlinked') ? ${JSON.stringify(unlinkedFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('asleep') ? ${JSON.stringify(asleepFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
 // ?lost=asleep: their coordinators are asleep (no sender), so a lost lead cannot restore yet.
 if (new URLSearchParams(location.search).get('lost') === 'asleep') fixture.lostLeads = fixture.lostLeads.map((l) => ({ ...l, sender: null }));
 fixture.features = { linear: new URLSearchParams(location.search).get('linear') !== 'off', tokenSpeed: new URLSearchParams(location.search).get('speed') !== 'off' };
