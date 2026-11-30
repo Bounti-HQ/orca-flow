@@ -20,12 +20,17 @@
 // unknown, it is replayed with Orca's `--retry-request <id>`, or, with no id to replay it by,
 // refused (exit 4) until the user checks it or passes `--restart`. Records older than 24 hours are
 // dropped with a note. `plan next` replays and settles its own unknown starts the same way.
+//
+// `--umbrella <lead>` (leads only): the lead that asked for this one's worktree. Once Orca confirms
+// the start (also when a replay or the next identical command finds it), the new lead is linked
+// under it in umbrellas.json (umbrella.mjs, src/umbrella.ts). The pending record keeps it for that.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 const routing = await import(new URL('../../../src/routing.ts', import.meta.url).href)
+const { recordUmbrella, resolveLead, UmbrellaUsage } = await import('./umbrella.mjs')
 const planLib = await import(new URL('../../../src/plan.ts', import.meta.url).href)
 const { codexHomeFromAccounts } = await import(new URL('../../../src/writer.ts', import.meta.url).href)
 
@@ -561,7 +566,22 @@ export async function dispatchCommand(args, deps) {
     if (!flags.task) throw new UsageError('--retry-of needs --task <the failed task id>')
   }
   if (!flags.task && !flags.spec && !flags['spec-file']) throw new UsageError('dispatch needs --task <id>, --spec <text> or --spec-file <path|->')
+  // The asking lead, resolved before anything starts, so a wrong selector starts nothing.
+  if (flags.umbrella !== undefined && req.role !== 'lead') throw new UsageError('--umbrella is for --role lead: the lead that asked for this worktree. A worker belongs to the lead that starts it.')
+  if (flags.umbrella === true) throw new UsageError('--umbrella needs the asking lead: its dispatch id (ctx_…), task id or terminal handle')
+  let umbrellaRef = null
+  if (flags.umbrella !== undefined) {
+    try {
+      umbrellaRef = await resolveLead(String(flags.umbrella), deps)
+    } catch (e) {
+      if (e instanceof UmbrellaUsage) throw new UsageError(`--umbrella: ${e.message}`)
+      throw e
+    }
+  }
   const newWorktree = NEW_WORKTREE.includes(flags.worktree)
+  const dryRun = !!args['dry-run']
+  /** The line(s) saying the confirmed start `dispatchId` is linked under `ref`; none without one. */
+  const linkUnder = (dispatchId, ref) => (ref && !dryRun ? [recordUmbrella(deps.dir, dispatchId, ref, deps.now())] : [])
 
   const base = ['orchestration', 'worker-start']
   for (const k of PASSTHROUGH) if (k !== 'retry-request' && flags[k] !== undefined && flags[k] !== true) base.push(`--${k}`, String(flags[k]))
@@ -570,7 +590,6 @@ export async function dispatchCommand(args, deps) {
   const stdin = () => (input ??= flags['spec-file'] === '-' ? deps.readStdin() : undefined)
 
   // A start whose outcome was unknown: this same command asks Orca first, and never starts a second worker.
-  const dryRun = !!args['dry-run']
   const pending = readPending(deps.dir)
   const before = Object.keys(pending).length
   const notes = expirePending(pending, deps.now())
@@ -592,15 +611,17 @@ export async function dispatchCommand(args, deps) {
       save()
       if (!dryRun) appendRoute(deps.dir, routeEntry({ at: seen.state === 'running' ? deps.now().toISOString() : rec.at, role: rec.role, receipt: seen, decision: rec.decision, req: rec.req }))
       const who = seen.dispatchId ? `dispatch ${seen.dispatchId}${seen.taskId ? ` (task ${seen.taskId})` : ''}` : `task ${seen.taskId}`
+      // The start is confirmed now: link it under the lead that asked, as the first run would have.
+      const linked = linkUnder(seen.dispatchId, umbrellaRef ?? rec.umbrella ?? null)
       const text =
         seen.state === 'running'
           ? `Already started: the earlier start of this command (outcome unknown at ${rec.at}) runs in Orca as ${who}: ${seen.status}. Nothing new started${dryRun ? '' : '; its pending record is dropped'}.`
           : `Already ran: the earlier start of this command (outcome unknown at ${rec.at}) did start, and Orca has settled it: ${who} ${seen.status}. Nothing new started${dryRun ? '' : '; its pending record is dropped'}. To start it again on purpose, run the same command with --restart.`
-      deps.out(args.json ? JSON.stringify({ [seen.state === 'running' ? 'alreadyStarted' : 'alreadySettled']: seen, route: rec.decision, notes }, null, 2) : [...notes, text].join('\n'))
+      deps.out(args.json ? JSON.stringify({ [seen.state === 'running' ? 'alreadyStarted' : 'alreadySettled']: seen, route: rec.decision, notes, ...(linked.length && { umbrella: linked[0] }) }, null, 2) : [...notes, text, ...linked].join('\n'))
       return 0
     } else if (requestIdOf(pendingKeyOf, rec)) {
       save()
-      return replayStart(pendingKeyOf, pending, args, deps, notes)
+      return replayStart(pendingKeyOf, pending, args, deps, notes, umbrellaRef ?? rec.umbrella ?? null)
     } else {
       save()
       throw new Refused([...notes, stillUnknown(rec)].join('\n'), 4)
@@ -632,7 +653,7 @@ export async function dispatchCommand(args, deps) {
   if (dryRun) {
     const command = shellLine([deps.orcaBin ?? 'orca', ...argv, '--json'])
     if (args.json) deps.out(JSON.stringify({ route: decision, capacity: capacityView, command, ...(notes.length && { notes }) }, null, 2))
-    else deps.out([...notes, `Would start on ${label(decision)} — ${decision.reason}`, `capacity: ${cap.verdict}`, command].join('\n'))
+    else deps.out([...notes, `Would start on ${label(decision)} — ${decision.reason}`, `capacity: ${cap.verdict}`, command, ...(umbrellaRef ? [`umbrella: would link the new lead under ${umbrellaRef.dispatch ?? `session ${umbrellaRef.session}`}`] : [])].join('\n'))
     return 0
   }
 
@@ -644,21 +665,22 @@ export async function dispatchCommand(args, deps) {
     if (!outcome.unknown) throw e
     // Recorded with or without a request id: an identical re-run asks Orca before anything starts.
     const taskId = outcome.taskId ?? (typeof flags.task === 'string' ? flags.task : null)
-    pending[pendingKey(outcome, base, stdin())] = { at: deps.now().toISOString(), requestId: outcome.requestId, base, argv, input: stdin() ?? null, role: req.role, req, decision: pick(decision), dispatchId: outcome.dispatchId, taskId, run: typeof flags.run === 'string' ? flags.run : null }
+    pending[pendingKey(outcome, base, stdin())] = { at: deps.now().toISOString(), requestId: outcome.requestId, base, argv, input: stdin() ?? null, role: req.role, req, decision: pick(decision), dispatchId: outcome.dispatchId, taskId, run: typeof flags.run === 'string' ? flags.run : null, ...(umbrellaRef && { umbrella: umbrellaRef }) }
     writePending(deps.dir, pending)
     throw new Refused([...notes, unknownMessage(outcome, e)].join('\n'), 4)
   }
   appendRoute(deps.dir, routeEntry({ at: deps.now().toISOString(), role: req.role, receipt, decision, req }))
-  if (args.json) deps.out(JSON.stringify({ route: decision, capacity: capacityView, receipt, ...(notes.length && { notes }) }, null, 2))
-  else deps.out([...notes, formatStart(receipt, decision)].join('\n'))
+  const linked = linkUnder(receipt?.dispatchId, umbrellaRef)
+  if (args.json) deps.out(JSON.stringify({ route: decision, capacity: capacityView, receipt, ...(notes.length && { notes }), ...(linked.length && { umbrella: linked[0] }) }, null, 2))
+  else deps.out([...notes, formatStart(receipt, decision), ...linked].join('\n'))
   return 0
 }
 
 /**
  * Replays a start whose outcome was unknown, by its request id: the recorded command, no gate, no
- * new route. `key` is its pending-starts.json key.
+ * new route. `key` is its pending-starts.json key; `umbrellaRef` the lead to link a confirmed start under.
  */
-async function replayStart(key, pending, args, deps, notes = []) {
+async function replayStart(key, pending, args, deps, notes = [], umbrellaRef = null) {
   const rec = pending[key]
   const id = requestIdOf(key, rec)
   const argv = [...rec.argv, '--retry-request', id]
@@ -680,8 +702,9 @@ async function replayStart(key, pending, args, deps, notes = []) {
   writePending(deps.dir, pending)
   const decision = { ...rec.decision, ok: true, skipped: [] }
   appendRoute(deps.dir, routeEntry({ at: deps.now().toISOString(), role: rec.role, receipt, decision, req: rec.req }))
-  if (args.json) deps.out(JSON.stringify({ route: decision, replayed: id, receipt, ...(notes.length && { notes }) }, null, 2))
-  else deps.out([...notes, `Replayed request ${id} (its outcome was unknown).`, formatStart(receipt, decision)].join('\n'))
+  const linked = umbrellaRef ? [recordUmbrella(deps.dir, receipt?.dispatchId, umbrellaRef, deps.now())] : []
+  if (args.json) deps.out(JSON.stringify({ route: decision, replayed: id, receipt, ...(notes.length && { notes }), ...(linked.length && { umbrella: linked[0] }) }, null, 2))
+  else deps.out([...notes, `Replayed request ${id} (its outcome was unknown).`, formatStart(receipt, decision), ...linked].join('\n'))
   return 0
 }
 
