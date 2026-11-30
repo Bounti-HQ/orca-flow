@@ -47,6 +47,8 @@ export type UiState = {
   linearGroupFolds: Set<string>
   /** The Bots section folded to its header (kept in plugin storage under BOTS_UI_KEY). */
   botsFolded: boolean
+  /** The Up next section folded to its header (kept in plugin storage under UP_NEXT_UI_KEY); open by default. */
+  upNextFolded: boolean
   /** The Goals section: folded to its header, done goals shown, and the goal whose card is open (see goals-view.ts). */
   goalsFolded: boolean
   goalOpen: string | null
@@ -61,7 +63,7 @@ export type UiState = {
 export const emptyUi = (): UiState => ({
   opened: new Set(), closed: new Set(), folded: new Set(), unfolded: new Set(), query: '', now: Date.now(),
   cockpitOpen: false, stats: null, statsLoading: false, confirming: null, pending: null, notice: null, status: new Map(), colors: new Map(),
-  linearFolded: false, linearFilter: 'mine', linearDisplay: DEFAULT_DISPLAY, linearGroupFolds: new Set(), botsFolded: false, goalsFolded: false, goalOpen: null, goalAssigning: new Set(), goalGone: new Set()
+  linearFolded: false, linearFilter: 'mine', linearDisplay: DEFAULT_DISPLAY, linearGroupFolds: new Set(), botsFolded: false, upNextFolded: false, goalsFolded: false, goalOpen: null, goalAssigning: new Set(), goalGone: new Set()
 })
 
 // ---------- small helpers ----------
@@ -992,7 +994,9 @@ function upNext(placed: Placed[], all: AgentInfo[], coordinators: Coordinator[],
     const about = aboutOf(p)
     return `${head}<div class="brief">${about ? `<div class="about">${esc(about)}</div>` : ''}<div class="glance"><span class="kicker">${esc(needsLabel(p))}</span><span>${esc(glanceOf(p))}</span>${replyOf(p) ? `<span class="reply">Reply: ${esc(replyOf(p))}</span>` : ''}</div><div class="jumps"><button class="jump" ${openAttrs(p)}>Jump to session</button>${reviewPr(p)}</div></div>`
   })
-  return `<section class="upnext"><div class="label">Up next · ${placed.length}</div><div class="group">${items.join('')}</div></section>`
+  const folded = ui.upNextFolded
+  const head = `<div class="sechead"><button class="label lfold" data-ufold aria-expanded="${!folded}">${ICON.chev}<span>Up next · ${placed.length}</span></button></div>`
+  return `<section class="upnext">${head}${folded ? '' : `<div class="group">${items.join('')}</div>`}</section>`
 }
 
 // ---------- your coordinators ----------
@@ -1592,6 +1596,8 @@ export function render(given: Snapshot, state: UiState, linearData: LinearData |
 
 /** Where the panel keeps the Bots section's fold (plugin storage). */
 export const BOTS_UI_KEY = 'bots-ui'
+/** Where the panel keeps the Up next section's fold (plugin storage), the same way. */
+export const UP_NEXT_UI_KEY = 'upnext-ui'
 /** The group of bots no coordinator adopted. */
 export const PERSONAL = 'Personal'
 
