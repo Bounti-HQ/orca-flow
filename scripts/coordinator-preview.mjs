@@ -151,6 +151,8 @@ if (new URLSearchParams(location.search).has('fold')) { const t = setInterval(()
 const fixture = new URLSearchParams(location.search).has('unlinked') ? ${JSON.stringify(unlinkedFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('umbrella') ? ${JSON.stringify(umbrellaFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('asleep') ? ${JSON.stringify(asleepFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
 // ?lost=asleep: their coordinators are asleep (no sender), so a lost lead cannot restore yet.
 if (new URLSearchParams(location.search).get('lost') === 'asleep') fixture.lostLeads = fixture.lostLeads.map((l) => ({ ...l, sender: null }));
+// ?lost=moved: the lead whose tab was closed (ctx_3e275e45d0e5) has a task someone else completed, so it offers Reattach, not Restore.
+if (new URLSearchParams(location.search).get('lost') === 'moved') fixture.lostLeads = fixture.lostLeads.map((l) => l.dispatchId === 'ctx_3e275e45d0e5' ? { ...l, movedOn: { why: 'settled', short: 'task completed', detail: 'its task was completed', status: 'completed' } } : l);
 fixture.features = { linear: new URLSearchParams(location.search).get('linear') !== 'off', tokenSpeed: new URLSearchParams(location.search).get('speed') !== 'off' };
 const listeners = new Map();
 window.previewCalls = [];
