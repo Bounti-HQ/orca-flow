@@ -271,10 +271,21 @@ type Placed = { a: AgentInfo; row: WorkspaceRow }
  */
 export const asleep = (row: WorkspaceRow): boolean => Boolean(row.folderOf) && !row.historical && row.liveTerminals === 0
 
+/** What happened to a lost lead, by how it was lost. */
+const LOST_HOW = { restart: 'Orca closed this lead when it restarted.', stopped: 'This lead was stopped.', closed: 'This lead’s terminal was closed.' }
+
 /** What a lost lead's row says on hover: what happened, and what a click does. */
-export const lostTip = (l: LostLead, coordinator: string) => l.sender
-  ? 'Orca closed this lead when it restarted. Click to restore it: its own conversation, in its run, with its mail working.'
-  : `Orca closed this lead when it restarted. ${coordinator} is asleep: a click opens it, then click again to restore the lead.`
+export const lostTip = (l: LostLead, coordinator: string) => `${LOST_HOW[l.cause ?? 'restart']} ${l.sender
+  ? 'Click to restore it: its own conversation, in its run, with its mail working.'
+  : `${coordinator} is asleep: a click opens it, then click again to restore the lead.`}`
+
+/**
+ * The right side of a lead running without its coordinator link (AgentInfo.unlinked): the reason in
+ * a few words, the whole of it on hover. Relinking and waiting for idle are quiet; a reason that
+ * needs someone (coordinator asleep, run lost, task moved on, two copies, a failed relink) warns.
+ */
+export const unlinkedMark = (u: NonNullable<AgentInfo['unlinked']>) =>
+  `<span class="rstatus unlinked${u.reason === 'busy' || u.reason === 'relinking' ? '' : ' warn'}" data-tip="${esc(u.detail)}" data-tone="warn">${esc(u.label)}</span>`
 
 /**
  * What the right-click menu of a lost lead's row holds (lostMenu in panel/app.ts), in order: Restore
@@ -1081,7 +1092,7 @@ function agentLine(p: Placed, all: AgentInfo[], coordinators: Coordinator[], sof
   // the age. A worker nested under its lead in the same worktree shows none of them (its lead's row
   // does; the branch's color on the lines groups them); one in a worktree of its own shows that
   // worktree's issue and PR.
-  const right = status ?? (p.row.lostLead ? `<span class="rstatus sleeping">Asleep · ${p.row.lostLead.sender ? 'Restore' : 'open coordinator'}</span>` : asleep(p.row) ? '<span class="rstatus sleeping">Asleep</span>' : reloadMark(ui, p.a.paneKey) + (lead
+  const right = status ?? (p.row.lostLead ? `<span class="rstatus sleeping">Asleep · ${p.row.lostLead.sender ? 'Restore' : 'open coordinator'}</span>` : asleep(p.row) ? '<span class="rstatus sleeping">Asleep</span>' : p.a.unlinked ? unlinkedMark(p.a.unlinked) : reloadMark(ui, p.a.paneKey) + (lead
     ? `${own ? `${chip}${prBadge(p.row.pr)}` : ''}`
     : `${chip}${prBadge(p.row.pr)}${soft ? `<span class="soft">${esc(p.row.repo)}</span>` : ''}<span class="age">${ago(p.row.lastActivityAt, ui.now)}</span>`))
   const cls = `item${indent ? ' indent' : ''}${done ? ' finished' : ''}${current ? ' current' : ''}`
