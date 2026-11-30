@@ -21,9 +21,15 @@ button { all: unset; cursor: pointer; box-sizing: border-box; }
 [hidden] { display: none !important; }
 /* The middle scrolls; the sections under it (Up next, Bots, Linear, Analytics) stay pinned below it. */
 main { display: flex; flex-direction: column; gap: 14px; flex: 1; min-height: 0; overflow-y: auto; margin-inline: -12px; padding: 0 12px 12px; }
+/* Every scrolling area of the sidebar (and its right-click menus) scrolls by wheel, trackpad and keyboard with no
+   bar drawn, so no gap is left beside the rows. Overflow stays auto. The dialogs keep theirs. */
+:is(main, .attention, .lsec, .gsec, .gpop, .ctx.display, .ctx.session-menu) { scrollbar-width: none; }
+:is(main, .attention, .lsec, .gsec, .gpop, .ctx.display, .ctx.session-menu)::-webkit-scrollbar { display: none; }
 /* What asks you (Up next): pinned under the tree and above Bots, so the tree never moves when
    an ask comes or goes. Capped so the tree keeps most of a short panel; several asks scroll here. */
-.attention { flex: none; max-height: min(45vh, 360px); overflow-y: auto; margin: -14px -12px 0; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
+.attention { flex: none; max-height: min(45vh, 360px); overflow-y: auto; margin: -14px -12px 0; padding: 6px 12px 12px; border-top: 1px solid var(--line); }
+.attention.folded { padding-bottom: 5px; }
+.attention > .upnext > .group { margin-top: 2px; }
 
 /* cockpit */
 .cockpit { display: flex; align-items: center; gap: 0; cursor: pointer; border-radius: 6px; margin-left: -4px; padding-inline: 4px; height: 28px; }
@@ -383,6 +389,16 @@ html.light .mbadge { background: color-mix(in srgb, var(--ink) 8%, transparent);
 .coord-fold svg { width: 10px; height: 10px; transform: rotate(90deg); transition: transform .15s; }
 .coord-fold[aria-expanded="false"] svg { transform: none; }
 .coord-fold:hover { color: var(--ink); }
+/* An umbrella lead's row: its name over the summary of its builds (kept while they are folded), and the chevron that folds them. */
+.item.umbrella > .t { display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+.umb-name { overflow: hidden; text-overflow: ellipsis; }
+.umb-sum { overflow: hidden; text-overflow: ellipsis; color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.umb-sum:hover { color: var(--ink); }
+.umb-sum.needs { color: var(--ask); }
+.umb-fold { display: inline-flex; flex: none; padding: 6px 8px; margin-right: -4px; color: var(--faint); border-radius: 5px; }
+.umb-fold svg { width: 10px; height: 10px; transform: rotate(90deg); transition: transform .15s; }
+.umb-fold[aria-expanded="false"] svg { transform: none; }
+.umb-fold:hover { color: var(--ink); }
 button.item.coord { padding: 5px 6px; }
 .newcoord { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; padding: 4px 0; justify-self: start; }
 .newcoord svg { width: 14px; height: 14px; }

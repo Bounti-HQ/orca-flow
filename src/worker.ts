@@ -39,6 +39,7 @@ import { completeSelection, continueHandover, handoverPrompt, handoverStatus, re
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
 import { classifyUnlinked, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
+import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
 import { readFootprint, readProcs, startedGroups } from './started.ts'
@@ -930,6 +931,22 @@ export function botsOf(botRows: WorkspaceRow[], coordinators: Coordinator[], dat
   return bots
 }
 
+/**
+ * Rows whose agents carry the pane of their live umbrella. With the lineage loaded (`loaded`), the
+ * links first roll forward to each lead's current dispatch and session, and stale ones go (written
+ * only on change); before that the store is only read.
+ */
+export function umbrellaRows(rows: WorkspaceRow[], dispatchIdOf: Map<string, string> | undefined, ledger: LeadLedger, loaded: boolean, path = UMBRELLAS_FILE, log: (line: string) => void = () => {}): WorkspaceRow[] {
+  let store: Umbrellas
+  try {
+    store = loaded ? updateUmbrellas(path, (s) => refreshUmbrellas(s, liveLeadsOf(rows, dispatchIdOf), ledger)) : readUmbrellas(path)
+  } catch (e) {
+    log(`saving umbrella links failed: ${(e as Error).message}`)
+    store = readUmbrellas(path)
+  }
+  return withUmbrellas(rows, store, dispatchIdOf, ledger)
+}
+
 export async function snapshot(
   orca: OrcaWorkerApi,
   ps: () => Promise<PsWorktree[]> = runPs,
@@ -959,17 +976,17 @@ export async function snapshot(
     }
     const owners = readOwners()
     const routed = withRoutes(assignCoordinators(fromPs(worktrees, readStore(), idByPath, quietPane, openedBy), onDisk, lineage, owners), lineage.dispatchIdOf, readRoutes())
-    const modelled = withModels(routed, lineage.dispatchIdOf, readRouteChoices(), (a) => a.paneKey ? seenModel(findTranscript(a.paneKey, undefined, { orcaSession: a.orcaSession, provider: a.agentType })) : null)
+    const modeled = withModels(routed, lineage.dispatchIdOf, readRouteChoices(), (a) => a.paneKey ? seenModel(findTranscript(a.paneKey, undefined, { orcaSession: a.orcaSession, provider: a.agentType })) : null)
     // Each live agent's provider conversation (Claude session, Codex thread): the same in every terminal it is resumed in.
     const transcriptConversation = (a: AgentInfo) => { const f = findTranscript(a.paneKey, undefined, { orcaSession: a.orcaSession, provider: a.agentType }); return f.path ? f.source?.providerSession ?? null : null }
     const conversationOf = (a: AgentInfo) => conversationOfAgent(a, transcriptConversation)
     // Record every live lead's coordinator, run and conversation, so a lead whose process exits is placed, restored and relinked (src/lost-leads.ts).
     const ledger = readLeads()
-    const leads = lineageAt > 0 ? rememberLeads(modelled, lineage, ledger, undefined, conversationOf) : null
+    const leads = lineageAt > 0 ? rememberLeads(modeled, lineage, ledger, undefined, conversationOf) : null
     if (leads) try { writeLeads(leads) } catch (e) { orca.log(`saving leads failed: ${(e as Error).message}`) }
     const ledgerNow: LeadLedger = leads ?? ledger
     // A lead running again in a terminal with no dispatch: marked on its row, and relinked once it is idle.
-    const candidates = lineageAt > 0 ? unlinkedCandidates(liveProbes(modelled, lineage.attemptOf, conversationOf), ledgerNow, lineage.attemptOf) : []
+    const candidates = lineageAt > 0 ? unlinkedCandidates(liveProbes(modeled, lineage.attemptOf, conversationOf), ledgerNow, lineage.attemptOf) : []
     refreshLinkFacts(orca, onLineage, candidates)
     const unlinked = classifyUnlinked(candidates, {
       facts: new Map([...linkFacts].map(([id, f]) => [id, f.fact])), tasks: new Map([...runTasks].map(([id, t]) => [id, t.tasks])),
@@ -977,12 +994,14 @@ export async function snapshot(
     })
     for (const u of unlinked) if (u.decision.relink) startRelink(orca, u, onLineage)
     lastUnlinked = new Map(unlinked.map((u) => [u.agent.paneKey, u]))
-    const all = withUnlinked(modelled, unlinked)
+    const marked = withUnlinked(modeled, unlinked)
     // Remember who each agent works for, so it keeps its coordinator if resumed in a new terminal.
-    const remembered = rememberOwners(all, owners)
+    const remembered = rememberOwners(marked, owners)
     if (remembered) try { writeOwners(remembered) } catch (e) { orca.log(`saving owners failed: ${(e as Error).message}`) }
     // A lead that runs again is relinked, not restored: its lost row goes.
     const running = new Set(candidates.map((c) => c.entry.dispatchId))
+    // Each lead's live umbrella, so the tree can draw it under that lead (src/umbrella.ts).
+    const all = umbrellaRows(marked, lineage.dispatchIdOf, ledgerNow, lineageAt > 0, UMBRELLAS_FILE, (line) => orca.log(line))
     const lostLeads = lostLeadsOf(lostFound, { ledger: ledgerNow, owners: remembered ?? owners, coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf }, new Set([...restoredHere, ...running]))
     allRows = all
     for (let i = 0; i < onDisk.length; i++) {
@@ -1437,6 +1456,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     const result = await closeSessions(run, panes)
     refreshSoon()
     return result
+  })
+  // The sidebar menu's Put under… and Remove from…: a lead's umbrella link (src/umbrella.ts), written by pane.
+  orca.panels.handle('sidebar.umbrella', ({ pane, umbrella }) => {
+    const ctx = { rows: allRows, dispatchIdOf: lineage.dispatchIdOf, ledger: readLeads() }
+    const result = umbrella ? linkPanes(UMBRELLAS_FILE, pane, umbrella, ctx) : unlinkPane(UMBRELLAS_FILE, pane, ctx)
+    if (result.ok) refreshSoon()
+    return result.ok ? { ok: true } : result
   })
   // ---------- restoring leads Orca abandoned in a restart ----------
   /**

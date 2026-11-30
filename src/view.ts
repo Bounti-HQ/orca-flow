@@ -47,6 +47,8 @@ export type UiState = {
   linearGroupFolds: Set<string>
   /** The Bots section folded to its header (kept in plugin storage under BOTS_UI_KEY). */
   botsFolded: boolean
+  /** The Up next section folded to its header (kept in plugin storage under UP_NEXT_UI_KEY); open by default. */
+  upNextFolded: boolean
   /** The Goals section: folded to its header, done goals shown, and the goal whose card is open (see goals-view.ts). */
   goalsFolded: boolean
   goalOpen: string | null
@@ -61,7 +63,7 @@ export type UiState = {
 export const emptyUi = (): UiState => ({
   opened: new Set(), closed: new Set(), folded: new Set(), unfolded: new Set(), query: '', now: Date.now(),
   cockpitOpen: false, stats: null, statsLoading: false, confirming: null, pending: null, notice: null, status: new Map(), colors: new Map(),
-  linearFolded: false, linearFilter: 'mine', linearDisplay: DEFAULT_DISPLAY, linearGroupFolds: new Set(), botsFolded: false, goalsFolded: false, goalOpen: null, goalAssigning: new Set(), goalGone: new Set()
+  linearFolded: false, linearFilter: 'mine', linearDisplay: DEFAULT_DISPLAY, linearGroupFolds: new Set(), botsFolded: false, upNextFolded: false, goalsFolded: false, goalOpen: null, goalAssigning: new Set(), goalGone: new Set()
 })
 
 // ---------- small helpers ----------
@@ -1016,7 +1018,9 @@ function upNext(placed: Placed[], all: AgentInfo[], coordinators: Coordinator[],
     const about = aboutOf(p)
     return `${head}<div class="brief">${about ? `<div class="about">${esc(about)}</div>` : ''}<div class="glance"><span class="kicker">${esc(needsLabel(p))}</span><span>${esc(glanceOf(p))}</span>${replyOf(p) ? `<span class="reply">Reply: ${esc(replyOf(p))}</span>` : ''}</div><div class="jumps"><button class="jump" ${openAttrs(p)}>Jump to session</button>${reviewPr(p)}</div></div>`
   })
-  return `<section class="upnext"><div class="label">Up next · ${placed.length}</div><div class="group">${items.join('')}</div></section>`
+  const folded = ui.upNextFolded
+  const head = `<div class="sechead"><button class="label lfold" data-ufold aria-expanded="${!folded}">${ICON.chev}<span>Up next · ${placed.length}</span></button></div>`
+  return `<section class="upnext">${head}${folded ? '' : `<div class="group">${items.join('')}</div>`}</section>`
 }
 
 // ---------- your coordinators ----------
@@ -1095,7 +1099,7 @@ const beam = (node: NodeState) => (BEAMS.includes(node) ? `<i class="beam b-${no
 /** The focused row's mark: a slim bar on its left edge, in its branch's color (panel.css .fb). */
 const FOCUS = '<i class="fb" aria-hidden="true"></i>'
 
-function agentLine(p: Placed, all: AgentInfo[], coordinators: Coordinator[], soft: boolean, lead: Placed | undefined, ui: UiState, done = false, current = false, deco = '', mixed = false, depth = lead ? 1 : 0): string {
+function agentLine(p: Placed, all: AgentInfo[], coordinators: Coordinator[], soft: boolean, lead: Placed | undefined, ui: UiState, done = false, current = false, deco = '', mixed = false, depth = lead ? 1 : 0, umbrella?: Rollup): string {
   const status = rowStatus(ui, `agent:${p.a.paneKey}`)
   const indent = Boolean(lead)
   // The worktree's Linear issue, on the right of the row that stands for the worktree.
@@ -1107,7 +1111,7 @@ function agentLine(p: Placed, all: AgentInfo[], coordinators: Coordinator[], sof
   // worktree's issue and PR.
   const right = status ?? (p.row.lostLead ? `<span class="rstatus sleeping">Asleep · ${p.row.lostLead.sender ? (p.row.lostLead.movedOn ? 'Reattach' : 'Restore') : 'open coordinator'}</span>` : asleep(p.row) ? '<span class="rstatus sleeping">Asleep</span>' : p.a.unlinked ? unlinkedMark(p.a.unlinked) : reloadMark(ui, p.a.paneKey) + (lead
     ? `${own ? `${chip}${prBadge(p.row.pr)}` : ''}`
-    : `${chip}${prBadge(p.row.pr)}${soft ? `<span class="soft">${esc(p.row.repo)}</span>` : ''}<span class="age">${ago(p.row.lastActivityAt, ui.now)}</span>`))
+    : `${chip}${prBadge(p.row.pr)}${soft && !umbrella ? `<span class="soft">${esc(p.row.repo)}</span>` : ''}<span class="age">${ago(p.row.lastActivityAt, ui.now)}</span>`))
   const cls = `item${indent ? ' indent' : ''}${done ? ' finished' : ''}${current ? ' current' : ''}`
   // A row on a feature branch draws its connector and ring in the branch's color (panel.css, tree lines).
   const menu = `data-menu="agent:${esc(p.a.paneKey)}"${current ? ' aria-current="true"' : ''}${branchAttr(p.row)} data-node="${nodeOf(p.a, p.row, all)}" data-depth="${depth}" style="--node-x:${nodeX(depth)}px"`
@@ -1115,12 +1119,14 @@ function agentLine(p: Placed, all: AgentInfo[], coordinators: Coordinator[], sof
   const lines = `${deco}${current ? FOCUS : ''}`
   // A lead that reported worker_done leaves its worktree ready for cleanup: offer remove on the row.
   // A button cannot hold a button, so this row is a div whose name opens the session.
-  // A lead whose task moved on: Reattach on the row (its menu has it too); a click on its name still opens it.
-  if (p.a.unlinked?.reattach && 'ok' in p.a.unlinked.reattach && !status) {
-    return `<div class="${cls}" ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t" ${openAttrs(p)} role="button" tabindex="0">${esc(nameOf(p.a, p.row))}</span><span class="r">${right}</span><button class="act" data-reattach="${esc(p.a.paneKey)}" data-tip="${esc(p.a.unlinked.detail)}">Reattach</button></div>`
-  }
-  if (removable(p, all) && !status) {
-    return `<div class="${cls}" ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t" ${openAttrs(p)} role="button" tabindex="0">${esc(nameOf(p.a, p.row))}</span><span class="r">${right}</span><button class="act" data-remove="${esc(p.row.id)}" data-target="agent:${esc(p.a.paneKey)}">remove</button></div>`
+  // An umbrella's row is a div too: its fold button, with the rollup that stays visible folded, sits beside the name.
+  // So is a lead whose task moved on: Reattach on the row (its menu has it too); a click on its name still opens it.
+  const rm = removable(p, all) && !status
+  const reattach = Boolean(p.a.unlinked?.reattach && 'ok' in p.a.unlinked.reattach && !status)
+  if (rm || umbrella || reattach) {
+    const fold = umbrella ? umbrellaFold(p, ui.folded.has(umbrellaKey(p))) : ''
+    const name = esc(nameOf(p.a, p.row))
+    return `<div class="${cls}${umbrella ? ' umbrella' : ''}" ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t" ${openAttrs(p, rm ? undefined : coordinators)} role="button" tabindex="0">${umbrella ? `<span class="umb-name">${name}</span>${umbrellaSum(p, umbrella)}` : name}</span><span class="r">${right}</span>${fold}${reattach ? `<button class="act" data-reattach="${esc(p.a.paneKey)}" data-tip="${esc(p.a.unlinked!.detail)}">Reattach</button>` : ''}${rm ? `<button class="act" data-remove="${esc(p.row.id)}" data-target="agent:${esc(p.a.paneKey)}">remove</button>` : ''}</div>`
   }
   return `<button class="${cls}" ${openAttrs(p, coordinators)} ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t">${esc(nameOf(p.a, p.row))}</span><span class="r">${right}</span></button>`
 }
@@ -1162,7 +1168,9 @@ const openAttrs = (p: Placed, coordinators: Coordinator[] = []) =>
   : !p.a.terminal && (p.row.coordinatorMember || p.row.folderOf) ? 'disabled data-tip="Exact session unavailable"' : p.row.coordinator && !p.row.coordinatorMember ? `data-coordinator="${esc(p.row.coordinator)}"` : `data-open="${esc(p.row.id)}"${p.a.terminal ? ` data-terminal="${esc(p.a.terminal)}"` : ''}`
 
 /** Finished sessions that still hold a terminal: what the cockpit counts. */
-const leadsOpenWork = (a: AgentInfo, all: AgentInfo[]) => all.some((b) => b.leadPane === a.paneKey && faceOf(b) !== 'done')
+const leadsOpenWork = (a: AgentInfo, all: AgentInfo[]) => all.some((b) => (b.leadPane === a.paneKey && faceOf(b) !== 'done')
+  // An umbrella stays open while a build lead under it still holds its workstream (src/umbrella.ts).
+  || (b.umbrellaPane === a.paneKey && b.live !== false && (faceOf(b) !== 'done' || (b.summary?.role === 'lead' && b.dispatch !== 'settled'))))
 
 /**
  * A done agent that still has work in flight is available, not finished: it is a lead that has not
@@ -1208,7 +1216,7 @@ export function coordinatorCharacter(c: Coordinator, size = 16, face?: Face): st
   return character(coordinatorColor(c), c.look?.shape ?? 'pentagon', face ?? (activity ? faceOf(activity) : 'idle'), size, true, activity ? askKindOf(activity) : 'question')
 }
 
-function coordinatorBlock({ c, mine, lines, auxiliary, lost }: TreeBlock, all: AgentInfo[], snap: Snapshot, ui: UiState, mixed: boolean): string {
+function coordinatorBlock({ c, mine, lines: every, auxiliary, lost }: TreeBlock, all: AgentInfo[], snap: Snapshot, ui: UiState, mixed: boolean): string {
   const { coordinators, focusedPanes: focused } = snap
   const single = c.repos.length === 1 ? c.repos[0] : null
   const color = coordinatorColor(c)
@@ -1226,7 +1234,9 @@ function coordinatorBlock({ c, mine, lines, auxiliary, lost }: TreeBlock, all: A
   // Each lead (or chat) and the workers under it form a lane: one stretch of the tree's lines, in the
   // lead's branch color, lit together on hover and while one of them is current.
   const trunk = trunkX(face === 'idle')
-  const lanes: { root: Placed; rows: TreeBlock['lines'] }[] = []
+  const umbrellas = rollups(every)
+  const lines = shownLines(every, ui.folded)
+  const lanes: { root: Placed; rows: TreeLine[] }[] = []
   for (const line of lines) {
     if (line.lead && lanes.length) lanes[lanes.length - 1].rows.push(line)
     else lanes.push({ root: line.p, rows: [line] })
@@ -1238,7 +1248,7 @@ function coordinatorBlock({ c, mine, lines, auxiliary, lost }: TreeBlock, all: A
       const node = nodeOf(p.a, p.row, all)
       const role = { nested: Boolean(lead), depth, trunk, node, ask: faceOf(p.a) === 'asks' ? askKindOf(p.a) : undefined, cap: lead ? null : cap }
       const deco = `${treeRails(lines, lines.findIndex((line) => line.p === p), trunk)}${rowLines(role)}${beam(node)}`
-      return agentLine(p, all, coordinators, !single, lead, ui, done(p), isCurrent(p.a, p.row, focused), deco, mixed, depth)
+      return agentLine(p, all, coordinators, !single, lead, ui, done(p), isCurrent(p.a, p.row, focused), deco, mixed, depth, umbrellas.get(p))
     }).join('')
     return `<div class="lane"${branchAttr(root.row)}>${html}</div>`
   }).join('')
@@ -1290,10 +1300,93 @@ function handoverBadge(c: Coordinator, snap: Snapshot, mixed: boolean, status?: 
 
 /** One coordinator (or You) in the tree: its team in start order, each lead followed by its workers. */
 const auxiliaryKey = (p: Placed) => `auxiliary:${p.row.id}:${p.a.orcaSession}`
-type TreeBlock = { auxiliary?: { p: Placed; runs: { id: string; objective: string }[] }; c: Coordinator & { you?: boolean }; mine: Placed[]; lines: { p: Placed; lead?: Placed; depth: number }[]; lost?: LostLead[] }
+type TreeBlock = { auxiliary?: { p: Placed; runs: { id: string; objective: string }[] }; c: Coordinator & { you?: boolean }; mine: Placed[]; lines: TreeLine[]; lost?: LostLead[] }
+/** One row of a block: its parent row, its depth, and whether it hangs there as a build of its umbrella lead (src/umbrella.ts). */
+type TreeLine = { p: Placed; lead?: Placed; depth: number; build?: boolean }
+
+// ---------- umbrella leads: a lead drawn under the lead that asked for its worktree ----------
+
+/** The fold key of an umbrella's builds, kept with the coordinators' folds (FOLDED_KEY). */
+export const umbrellaKey = (p: Placed | string) => `umbrella:${typeof p === 'string' ? p : p.a.paneKey}`
+/** What an umbrella row sums up: its builds, and how many of them (or their workers) wait on you. */
+type Rollup = { builds: number; needs: number }
+
+/** Each umbrella row of a block with its rollup; a row that is no one's umbrella has none. */
+function rollups(lines: TreeLine[]): Map<Placed, Rollup> {
+  const out = new Map<Placed, Rollup>()
+  const asking = (p: Placed) => !asleep(p.row) && faceOf(p.a) === 'asks'
+  const under = (line: TreeLine, root: Placed) => {
+    for (let at: TreeLine | undefined = line, i = 0; at && i < 100; at = at.lead && lines.find((l) => l.p === at!.lead), i++) if (at.p === root) return true
+    return false
+  }
+  for (const b of lines) {
+    if (!b.build || !b.lead) continue
+    const r = out.get(b.lead) ?? { builds: 0, needs: 0 }
+    r.builds++
+    if (lines.some((l) => under(l, b.p) && asking(l.p))) r.needs++
+    out.set(b.lead, r)
+  }
+  return out
+}
+
+/** "3 builds · 1 needs you": the umbrella row's summary, which stays on it while its builds are folded. */
+const rollupText = ({ builds, needs }: Rollup) => `${builds} ${builds === 1 ? 'build' : 'builds'}${needs ? ` · ${needs} ${needs === 1 ? 'needs' : 'need'} you` : ''}`
+
+/** The lines a block shows: those under a folded umbrella (its builds, and every worker below) are left out. */
+function shownLines(lines: TreeLine[], folded: ReadonlySet<string>): TreeLine[] {
+  const umbrellas = rollups(lines)
+  const hidden = new Set<Placed>()
+  return lines.filter((l) => {
+    if (l.lead && (hidden.has(l.lead) || (umbrellas.has(l.lead) && folded.has(umbrellaKey(l.lead))))) { hidden.add(l.p); return false }
+    return true
+  })
+}
+
+/** Whether a chat is a lead: told so at spawn, or leading workers, or started by its coordinator as a workstream of its own. */
+const isLead = (a: AgentInfo, all: AgentInfo[]) => a.summary?.role === 'lead'
+  || all.some((b) => b.leadPane === a.paneKey || b.umbrellaPane === a.paneKey)
+  || (!a.leadPane && a.dispatch !== null && a.summary?.role !== 'worker' && a.summary?.role !== 'coordinator')
+
+/** A lead as the link menu names it: its pane and its row's name. */
+type LeadChoice = { pane: string; title: string }
+
+/**
+ * What a lead's right-click menu offers for umbrellas: the umbrella it is under now (Remove from it)
+ * and the leads it can be put under (Put under…): the other open leads of its coordinator, but never
+ * itself, nor a lead under it (through its workers or through links), which would make a loop.
+ * Null for anything that is not an open lead.
+ */
+export function umbrellaMenuPlan(snap: Pick<Snapshot, 'rows'>, pane: string): { current: LeadChoice | null; choices: LeadChoice[] } | null {
+  const placed: Placed[] = snap.rows.flatMap((row) => row.agents.map((a) => ({ a, row })))
+  const all = placed.map((p) => p.a)
+  const me = placed.find((p) => p.a.paneKey === pane)
+  if (!me || asleep(me.row) || me.a.live === false || !isLead(me.a, all)) return null
+  const below = new Set<string>([pane])
+  for (let grew = true; grew;) {
+    grew = false
+    for (const b of all) {
+      if (!below.has(b.paneKey) && ((b.leadPane && below.has(b.leadPane)) || (b.umbrellaPane && below.has(b.umbrellaPane)))) { below.add(b.paneKey); grew = true }
+    }
+  }
+  const choose = (p: Placed): LeadChoice => ({ pane: p.a.paneKey, title: nameOf(p.a, p.row) })
+  const current = me.a.umbrellaPane ? placed.find((p) => p.a.paneKey === me.a.umbrellaPane) : undefined
+  const choices = placed
+    .filter((p) => p.a.coordinator === me.a.coordinator && !below.has(p.a.paneKey) && p.a.paneKey !== me.a.umbrellaPane
+      && !asleep(p.row) && p.a.live !== false && !p.row.lostLead && p.a.summary?.role !== 'coordinator' && isLead(p.a, all))
+    .sort(byStart).map(choose)
+  return { current: current ? choose(current) : null, choices }
+}
+
+/** The umbrella row's summary, under its name: it stays when the builds are folded, and a click on it folds or unfolds them. */
+const umbrellaSum = (p: Placed, r: Rollup) => `<span class="umb-sum${r.needs ? ' needs' : ''}" data-fold="${esc(umbrellaKey(p))}">${esc(rollupText(r))}</span>`
+
+/** The chevron that folds the builds under an umbrella row. */
+function umbrellaFold(p: Placed, folded: boolean): string {
+  return `<button class="umb-fold" data-fold="${esc(umbrellaKey(p))}" aria-expanded="${!folded}" aria-label="${esc(`${folded ? 'Unfold' : 'Fold'} the builds under ${nameOf(p.a, p.row)}`)}">${ICON.chev}</button>`
+}
 
 /** Vertical rails follow actual ancestors and end at their last direct child connector. */
-function treeRails(lines: TreeBlock['lines'], index: number, trunk: number): string {
+function treeRails(lines: TreeLine[], index: number, trunk: number): string {
   const line = lines[index]
   const rail = (x: number, kind: string, top = '0', bottom = '-1px') => `<i class="tree-rail ${kind}" aria-hidden="true" style="left:${x}px;top:${top};bottom:${bottom}"></i>`
   const end = 'calc(50% - var(--dy) + var(--fork))'
@@ -1342,7 +1435,9 @@ function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'> & Pick<Partial
     // You only shows when you have chats; a coordinator always shows, so you can open it.
     if ('you' in c && mine.length === 0) return []
     const panes = new Set(mine.map((p) => p.a.paneKey))
-    const parent = (p: Placed) => c.split?.parents[p.a.paneKey] ?? p.a.leadPane
+    // A lead's umbrella is its parent when that lead is in this team, unless a run route places it (split.parents).
+    const umbrella = (p: Placed) => !c.split?.parents[p.a.paneKey] && p.a.umbrellaPane && p.a.umbrellaPane !== p.a.paneKey && panes.has(p.a.umbrellaPane) ? p.a.umbrellaPane : null
+    const parent = (p: Placed) => c.split?.parents[p.a.paneKey] ?? umbrella(p) ?? p.a.leadPane
     const auxiliaries = (c.split?.auxiliary ?? []).flatMap(root => {
       const p = mine.find(p => p.a.paneKey === root.pane)
       return p ? [{ p, runs: root.runs }] : []
@@ -1359,22 +1454,22 @@ function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'> & Pick<Partial
     const seen = new Set<Placed>(auxiliaries.map(a => a.p))
     // Walk every descendant, not just a root's immediate children. Keep sibling start order and
     // the actual parent; a continuation row above a lead must not swallow that lead's workers.
-    const visit = (root: Placed, lines: TreeBlock['lines']) => {
-      const stack: TreeBlock['lines'] = [{ p: root, depth: 0 }]
+    const visit = (root: Placed, lines: TreeLine[]) => {
+      const stack: TreeLine[] = [{ p: root, depth: 0 }]
       while (stack.length) {
         const line = stack.pop()!
         if (seen.has(line.p)) continue
         seen.add(line.p)
         lines.push(line)
-        for (const p of [...(children.get(line.p.a.paneKey) ?? [])].reverse()) stack.push({ p, lead: line.p, depth: line.depth + 1 })
+        for (const p of [...(children.get(line.p.a.paneKey) ?? [])].reverse()) stack.push({ p, lead: line.p, depth: line.depth + 1, build: umbrella(p) === line.p.a.paneKey })
       }
     }
     const separate = auxiliaries.map(auxiliary => {
-      const lines: TreeBlock['lines'] = []
+      const lines: TreeLine[] = []
       for (const child of children.get(auxiliary.p.a.paneKey) ?? []) visit(child, lines)
       return { c, auxiliary, mine: lines.map(l => l.p), lines }
     })
-    const lines: TreeBlock['lines'] = []
+    const lines: TreeLine[] = []
     for (const p of roots) visit(p, lines)
     // Missing parents become roots above; cycles have none. Still show each pane once, safely.
     for (const p of mine) visit(p, lines)
@@ -1399,13 +1494,13 @@ export type ChatTarget = { key: string } & ({ coordinator: string } | { workspac
  * The chats Option+1..9 open, in the order the tree shows them: each coordinator with a live
  * session, then its leads with their workers, then the chats you started, then Sleeping and Not
  * started coordinators, each with its team. A folded group's team
- * is hidden, so it takes no numbers. The panel's key handler and the worker's commands both read this.
+ * (or the builds under a folded umbrella lead) is hidden, so it takes no numbers. The panel's key handler and the worker's commands both read this.
  */
 export function chatTargets(snap: Pick<Snapshot, 'rows' | 'coordinators'>, folded: ReadonlySet<string> = new Set()): ChatTarget[] {
   return treeBlocks(snap).flatMap(({ c, lines, auxiliary }): ChatTarget[] => [
     ...(auxiliary ? [{ key: `agent:${auxiliary.p.a.paneKey}`, workspaceId: auxiliary.p.row.id, terminal: auxiliary.p.a.terminal! }] : c.you ? [] : [{ key: `coordinator:${c.key}`, coordinator: c.key }]),
     // A slept lead heading its open workers takes no number: a key press never resumes it unseen.
-    ...(folded.has(auxiliary ? auxiliaryKey(auxiliary.p) : c.key) ? [] : lines.filter(({ p }) => !asleep(p.row)).map(({ p }): ChatTarget => p.row.coordinator
+    ...(folded.has(auxiliary ? auxiliaryKey(auxiliary.p) : c.key) ? [] : shownLines(lines, folded).filter(({ p }) => !asleep(p.row)).map(({ p }): ChatTarget => p.row.coordinator
       ? { key: `agent:${p.a.paneKey}`, coordinator: p.row.coordinator }
       : { key: `agent:${p.a.paneKey}`, workspaceId: p.row.id, ...(p.a.terminal ? { terminal: p.a.terminal } : {}) }))
   ]).slice(0, CHAT_KEYS)
@@ -1528,6 +1623,8 @@ export function render(given: Snapshot, state: UiState, linearData: LinearData |
 
 /** Where the panel keeps the Bots section's fold (plugin storage). */
 export const BOTS_UI_KEY = 'bots-ui'
+/** Where the panel keeps the Up next section's fold (plugin storage), the same way. */
+export const UP_NEXT_UI_KEY = 'upnext-ui'
 /** The group of bots no coordinator adopted. */
 export const PERSONAL = 'Personal'
 

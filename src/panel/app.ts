@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 import type { AgentInfo, CockpitStats, Coordinator, CoordinatorProvider, LinearData, LinearIssue, LinearWire, Look, Priority, RestoreOutcome, Snapshot, UpdateState, WakeOutcome, WorkspaceRow } from '../protocol.ts'
-import { goalsOn, asleep, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
+import { goalsOn, asleep, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, umbrellaMenuPlan, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators, type GoalView } from '../goals-view.ts'
 import type { GoalAction } from '../goals.ts'
@@ -117,6 +117,7 @@ function paintRows(): void {
   // What asks you, pinned under the tree, so the tree never moves when an ask comes or goes.
   attentionEl.innerHTML = attention
   attentionEl.hidden = !attention
+  attentionEl.classList.toggle('folded', ui.upNextFolded)
   // Bots, between Up next and Linear: one line per bot, folded to its header like Linear.
   botsEl.innerHTML = bots
   botsEl.hidden = !bots
@@ -201,6 +202,11 @@ orca.storage.get(BOTS_UI_KEY).then((stored) => {
   ui.botsFolded = (stored as { folded?: unknown } | null)?.folded === true
   draw()
 }).catch(() => null)
+// Up next's fold comes back from storage the same way; without a saved fold it is open.
+orca.storage.get(UP_NEXT_UI_KEY).then((stored) => {
+  ui.upNextFolded = (stored as { folded?: unknown } | null)?.folded === true
+  draw()
+}).catch(() => null)
 document.addEventListener('visibilitychange', () => readLinear())
 // Analytics (Usage on top, Speed & traffic at the bottom): the worker samples every 30 s and posts each sample; the panel asks once on open and
 // when it shows again. The fold and the 1 h / 24 h range come back from storage.
@@ -258,6 +264,13 @@ document.addEventListener('click', (event) => {
   // Reload skills in every running agent: the scope confirmation names who gets it, then the worker writes the request.
   if ((event.target as Element).closest('[data-reload-skills]')) {
     void reloadSkills('all', 'across all coordinators and your chats', RELOAD_ALL)
+    return
+  }
+  // The Up next section's header folds it; the fold is kept in storage, like Bots'.
+  if ((event.target as Element).closest('[data-ufold]')) {
+    ui.upNextFolded = !ui.upNextFolded
+    void orca.storage.set(UP_NEXT_UI_KEY, { folded: ui.upNextFolded }).catch(() => null)
+    draw()
     return
   }
   // The Bots section's header folds it; the fold is kept in storage.
@@ -645,6 +658,8 @@ const MI: Record<string, string> = {
   trash: '<path d="M4 7h16M10 11v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
   shuffle: '<path d="M3 7h3c4 0 5 10 9 10h6m-3-3 3 3-3 3M3 17h3c1.5 0 2.5-1.3 3.4-3M14.6 10C15.5 8.3 16.5 7 18 7h3m-3-3 3 3-3 3"/>',
   restart: '<path d="M4 12a8 8 0 1 0 2.6-5.9M4 4v4h4"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  unlink: '<path d="m18.8 12.3 1.7-1.7a5 5 0 0 0-7-7l-1.7 1.7M5.2 11.7l-1.7 1.7a5 5 0 0 0 7 7l1.7-1.7M8 2v3M2 8h3M16 19v3M19 16h3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   download: '<path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V5a1 1 0 0 1 1-1h11"/>',
@@ -859,7 +874,7 @@ async function reattachLead(target: { pane?: string; dispatchId?: string }): Pro
 const FAILED: Record<string, string> = {
   'Handing over…': 'Handover failed', 'Starting…': "Couldn't start", 'Switching…': "Couldn't switch", 'Sleeping…': "Couldn't sleep",
   'Saving…': "Couldn't save", 'Removing…': "Couldn't remove", 'Restarting…': "Couldn't restart", 'Shuffling…': "Couldn't shuffle",
-  'Deleting…': "Couldn't delete", 'Opening…': "Couldn't open"
+  'Deleting…': "Couldn't delete", 'Opening…': "Couldn't open", 'Linking…': "Couldn't link", 'Unlinking…': "Couldn't unlink"
 }
 
 /** The wake menu behind a coordinator row's error (wakeDisplay), keyed like ui.status. */
@@ -902,6 +917,10 @@ function agentMenu(row: WorkspaceRow, a: AgentInfo): MenuItem[] {
       }))
     }
   ]
+  // A lead can go under another lead of its coordinator (its umbrella), and come out again.
+  const plan = snap ? umbrellaMenuPlan(snap, a.paneKey) : null
+  if (plan?.current) items.push({ label: `Remove from ${plan.current.title}`, icon: 'unlink', run: () => unlinkUmbrella(a.paneKey) })
+  if (plan?.choices.length) items.push({ label: 'Put under…', icon: 'link', run: () => showUmbrellaPicker(a) })
   if (row.pr) items.push({ label: `Open PR #${row.pr.number}`, icon: 'pr', run: () => void orca.shell?.openExternal(row.pr!.url) })
   // Sleep is reversible (the chat is kept), so it neither looks destructive nor asks first. An Asleep
   // conversation has no terminal to close: no Sleep that cannot work.
@@ -909,6 +928,21 @@ function agentMenu(row: WorkspaceRow, a: AgentInfo): MenuItem[] {
   // Hidden while any agent in the worktree is mid-turn: removing it would end that agent too.
   if (canRemove(row)) items.push({ label: 'Remove worktree', icon: 'trash', danger: true, run: () => removeWorktree(row, target) })
   return items
+}
+
+/** Takes a lead out from under its umbrella; the worker writes the link store, the tree redraws from the next snapshot. */
+const unlinkUmbrella = (pane: string) =>
+  inline(`agent:${pane}`, 'Unlinking…', 'Removed', () => orca.plugin.request('sidebar.umbrella', { pane }))
+
+/** Put under…: the leads this one can go under (never itself or a lead below it: umbrellaMenuPlan), as a menu at its row. */
+function showUmbrellaPicker(a: AgentInfo): void {
+  const plan = snap ? umbrellaMenuPlan(snap, a.paneKey) : null
+  const target = `agent:${a.paneKey}`
+  const anchor = document.querySelector<HTMLElement>(`[data-menu="${CSS.escape(target)}"]`)?.getBoundingClientRect()
+  const items: MenuItem[] = plan?.choices.length
+    ? [{ header: 'Put under…' }, ...plan.choices.map((c): MenuItem => ({ label: c.title, icon: 'link', run: () => inline(target, 'Linking…', 'Linked', () => orca.plugin.request('sidebar.umbrella', { pane: a.paneKey, umbrella: c.pane })) }))]
+    : [{ header: 'No other lead to put it under' }]
+  openMenu(items, 12, 12, `umbrella:${a.paneKey}`, anchor, 'session-menu')
 }
 
 /**
@@ -919,14 +953,14 @@ function agentMenu(row: WorkspaceRow, a: AgentInfo): MenuItem[] {
 async function removeWorktree(row: WorkspaceRow, target: string): Promise<void> {
   // A worktree can hold several chats; say they all go with it.
   const chats = row.agents.length > 1 ? `Removes ${row.name} and its ${row.agents.length} chats. Their sessions end` : 'Its sessions end'
-  if (!(await confirmAction('remove-worktree', `Remove ${row.name}?`, `${chats} and the checkout is deleted. The branch is kept.`, 'Remove'))) return
+  if (!(await confirmAction('remove-worktree', `Remove ${row.name}?`, `${chats} and the checkout is deleted.${row.branch ? ' The branch is kept.' : ''}`, 'Remove'))) return
   const remove = (force: boolean) => orca.plugin.request('sidebar.removeWorktree', { workspaceId: row.id, force }, { timeoutMs: 200_000 })
   // Set by the first try when what stands in the way can be waived.
-  let waivable = null as { reason: string; branch: string; dirty: string[] } | null
+  let waivable = null as { reason: string; branch: string | null; dirty: string[] } | null
   await inline(target, 'Removing…', 'Removed', async () => {
     const r = await remove(false)
-    if (!r.removed && r.branch && r.reason) {
-      waivable = { reason: r.reason, branch: r.branch, dirty: r.dirty ?? [] }
+    if (!r.removed && r.reason && (r.waivable || r.branch)) {
+      waivable = { reason: r.reason, branch: r.branch ?? null, dirty: r.dirty ?? [] }
       return { ok: true }
     }
     return r
@@ -939,8 +973,10 @@ async function removeWorktree(row: WorkspaceRow, target: string): Promise<void> 
   const lost = dirty.length ? ` Uncommitted changes will be lost: ${files}.` : ''
   const warning = reason === 'PR status unknown' ? `Could not verify the PR status for branch ${branch}.`
     : reason === 'PR head differs' ? `The merged PR has a different head commit from branch ${branch}.`
-    : reason === 'PR not merged' ? `No merged PR was found for branch ${branch}.` : ''
-  const body = `${warning}${lost} The branch and its commits are kept.`.trim()
+    : reason === 'PR not merged' ? `No merged PR was found for branch ${branch}.`
+    : reason === 'commit not on main' ? 'No branch is checked out, and its commit is not on main.' : ''
+  const kept = branch ? ' The branch and its commits are kept.' : reason === 'commit not on main' ? ' Its commit is lost unless another branch or tag holds it.' : ''
+  const body = `${warning}${lost}${kept}`.trim()
   // Losing work is never remembered: this one always asks.
   if (await confirmAction('remove-anyway', `Remove ${row.name} anyway?`, body, 'Remove anyway', 'trash', 'danger', false))
     await inline(target, 'Removing…', 'Removed', () => remove(true))

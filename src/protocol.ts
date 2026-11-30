@@ -54,6 +54,11 @@ export type AgentInfo = {
   leadPane: string | null
   /** Orca's record of the pane that started this agent (`parentPaneKey` in `orca worktree ps`). */
   parentPane: string | null
+  /**
+   * The pane of the live lead this lead is linked under (its umbrella, src/umbrella.ts); absent when
+   * it has none, or its umbrella is not open.
+   */
+  umbrellaPane?: string | null
   /** Orca's id for its conversation (`orcaSessionId`), kept when the agent is resumed in a new terminal; null when Orca has none. */
   orcaSession: string | null
   /**
@@ -727,6 +732,8 @@ declare module 'orca' {
      * they all fit in memory (nothing starts when they do not). One outcome per lead.
      */
     'sidebar.restoreLeads': { input: { dispatchIds: string[] }; output: { ok: boolean; error?: string; outcomes: RestoreOutcome[] } }
+    /** Puts the lead in `pane` under the lead in `umbrella` (src/umbrella.ts linkPanes), or takes it out from under its umbrella when `umbrella` is absent. */
+    'sidebar.umbrella': { input: { pane: string; umbrella?: string }; output: { ok: boolean; error?: string } }
     /** Resumes a closed folder conversation (an Asleep row) by its exact provider id; `starting`: it still starts, shown. */
     /**
      * Reattaches a lead whose task moved on (src/lost-leads.ts reattachPlan): a running unlinked lead by
@@ -736,7 +743,7 @@ declare module 'orca' {
     'sidebar.reattachLead': { input: { pane?: string; dispatchId?: string }; output: { ok: boolean; error?: string; warnings?: string[] } }
     'sidebar.resumeConversation': { input: { workspaceId: string; pane: string }; output: { ok: boolean; error?: string; starting?: boolean; /** Resumed, but without its coordinator link: why. */ note?: string } }
     /** Removes a worktree after re-checking that it is clean and its PR merged. */
-    'sidebar.removeWorktree': { input: { workspaceId: string; force?: boolean }; output: { removed: boolean; reason?: string; branch?: string; dirty?: string[] } }
+    'sidebar.removeWorktree': { input: { workspaceId: string; force?: boolean }; output: { removed: boolean; reason?: string; branch?: string; dirty?: string[]; waivable?: boolean } }
     /** Creates its folder, instructions and empty membership; first click chooses/starts a provider. */
     'sidebar.createCoordinator': { input: { name: string; look: Look }; output: { ok: boolean; error?: string } }
     /** Sets a workstream's priority on its card (null clears it); Up next re-ranks. */
