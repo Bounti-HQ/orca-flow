@@ -614,6 +614,22 @@ export function ledgerEntryOf(probe: ConversationProbe, ledger: LeadLedger): Lea
 }
 
 /**
+ * Pure: the dispatches of the leads whose conversation runs in a live agent right now, wherever it runs:
+ * each live probe's ledger entry (ledgerEntryOf), followed along restoredAs, with the dispatches it ran
+ * under before. Only used to hide lost rows, so there is no pane filter (a lead restarted in the very
+ * terminal and pane of its dead dispatch is bound to that dispatch in Orca's lineage, yet it is not
+ * lost) and a dismissed lead counts too. A lead that runs must never also show as "Asleep · Restore".
+ */
+export function runningLeads(agents: LiveProbe[], ledger: LeadLedger): Set<string> {
+  const out = new Set<string>()
+  for (const agent of agents) {
+    const entry = ledgerEntryOf(agent, ledger)
+    if (entry) for (const id of [entry.dispatchId, ...(entry.links ?? [])]) out.add(id)
+  }
+  return out
+}
+
+/**
  * Pure: the live agents that are recorded leads (sameConversation with a ledger entry) and have no
  * dispatch bound to their pane in Orca's lineage (`attemptOf`): each with the ledger entry of the
  * dispatch it last ran under (followed along restoredAs). A pane with any dispatch is linked; a lead

@@ -7,7 +7,7 @@ import { assert, test } from 'orca/testing'
 import { readFileSync } from 'node:fs'
 import {
   classifyUnlinked, currentDispatch, findLostLeads, ledgerEntryOf, linkLedger, linkState, lostCause, markRestored, movedOn, relinkBackoffMs, relinkDecision, relinkLead,
-  reattachNote, reattachPlan, RELINK_BODY, RELINK_SUBJECT, REOPEN_SUBJECT, rememberLeads, resumeRoute, sameConversation, sendReattachNote, stoppedCandidates, unlinkedCandidates, unlinkedWords,
+  reattachNote, reattachPlan, RELINK_BODY, RELINK_SUBJECT, REOPEN_SUBJECT, rememberLeads, resumeRoute, runningLeads, sameConversation, sendReattachNote, stoppedCandidates, unlinkedCandidates, unlinkedWords,
   type DispatchFact, type LeadLedger, type LeadRecord, type LiveProbe, type RelinkMemory, type UnlinkedReason
 } from './lost-leads.ts'
 import { conversationOfAgent, liveProbes, withUnlinked } from './worker.ts'
@@ -100,6 +100,25 @@ test('a worker’s kept-open helper is no lead: not recorded, and its old misrec
 // ---------- detection ----------
 
 const probe = (paneKey: string, over: Partial<LiveProbe> = {}): LiveProbe => ({ paneKey, terminal: `term_${paneKey}`, orcaSession: `s-${paneKey}`, agentType: 'claude', conversation: CLAUDE, state: 'done', coordinator: 'you', title: 'THROWAWAY relink: A', ...over })
+
+test('a lead that runs again is never also lost: any live agent on its conversation hides its dispatch, pane bound or not', () => {
+  const ledger: LeadLedger = {
+    ctx_dead: record('ctx_dead', { conversation: CLAUDE, paneKey: 'pane_1' }),
+    ctx_old: record('ctx_old', { conversation: { agent: 'claude', id: 'chain' }, restoredAs: 'ctx_new', links: ['ctx_old', 'ctx_new'] }),
+    ctx_new: record('ctx_new', { conversation: { agent: 'claude', id: 'chain' }, links: ['ctx_old', 'ctx_new'], dismissedAt: '2026-11-30' }),
+    ctx_other: record('ctx_other', { conversation: { agent: 'claude', id: 'other' } })
+  }
+  // The same conversation restarted in the same pane (which still maps to its dead dispatch in Orca's lineage).
+  const same = runningLeads([probe('pane_1')], ledger)
+  assert.deepEqual([...same], ['ctx_dead'])
+  assert.equal(unlinkedCandidates([probe('pane_1')], ledger, new Map([['pane_1', {}]])).length, 0, 'unlinkedCandidates still skips it: that stays as is')
+  // Another conversation hides nothing of this one.
+  assert.deepEqual([...runningLeads([probe('pane_2', { conversation: { agent: 'claude', id: 'else' }, orcaSession: 's-else' })], ledger)], [])
+  assert.ok(!runningLeads([probe('pane_1')], ledger).has('ctx_other'))
+  // A relinked chain resolves to the current dispatch (and the ones before it), and a dismissed lead counts too.
+  assert.deepEqual([...runningLeads([probe('pane_3', { conversation: { agent: 'claude', id: 'chain' }, orcaSession: 's-3' })], ledger)].sort(), ['ctx_new', 'ctx_old'])
+  assert.deepEqual([...runningLeads([], ledger)], [])
+})
 
 test('unlinked detection: a live terminal running a recorded lead’s conversation with no dispatch bound to its pane', () => {
   const ledger: LeadLedger = { ctx_a: record('ctx_a', { conversation: CLAUDE, restoredAs: 'ctx_b' }), ctx_b: record('ctx_b', { conversation: CLAUDE }) }
