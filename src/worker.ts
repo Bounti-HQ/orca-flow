@@ -38,7 +38,7 @@ import { codexHomeFromAccounts, resolveCli } from './writer.ts'
 import { completeSelection, continueHandover, handoverPrompt, handoverStatus, readHandover, readHandoverContext, readOwnership, requireCoordinatorNavigation, saveHandover, transferPlan, type Handover } from './handover.ts'
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
-import { classifyUnlinked, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, markDismissed, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
+import { classifyUnlinked, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, leadsOfPath, markDismissed, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runningLeads, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
@@ -1000,9 +1000,12 @@ export async function snapshot(
     if (remembered) try { writeOwners(remembered) } catch (e) { orca.log(`saving owners failed: ${(e as Error).message}`) }
     // A lead that runs again is relinked, not restored: its lost row goes.
     const running = new Set(candidates.map((c) => c.entry.dispatchId))
+    // And one restarted in the terminal and pane of its own dead dispatch is no candidate (its pane has a dispatch),
+    // yet it runs: any live agent on a recorded lead's conversation hides that lead's lost row.
+    const awake = lineageAt > 0 ? runningLeads(liveProbes(modeled, undefined, conversationOf), ledgerNow) : new Set<string>()
     // Each lead's live umbrella, so the tree can draw it under that lead (src/umbrella.ts).
     const all = umbrellaRows(marked, lineage.dispatchIdOf, ledgerNow, lineageAt > 0, UMBRELLAS_FILE, (line) => orca.log(line))
-    const lostLeads = lostLeadsOf(lostFound, { ledger: ledgerNow, owners: remembered ?? owners, coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf }, new Set([...restoredHere, ...running]))
+    const lostLeads = lostLeadsOf(lostFound, { ledger: ledgerNow, owners: remembered ?? owners, coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf }, new Set([...restoredHere, ...running, ...awake]))
     allRows = all
     for (let i = 0; i < onDisk.length; i++) {
       const c = onDisk[i]
@@ -1549,7 +1552,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true, ...(warnings.length ? { warnings } : {}) }
   }, () => ({ ok: false, error: 'This lead is already being reattached.' })))
   /** Dismiss: takes lost leads out of the sidebar without restoring them (recorded in the ledger, so it lasts). */
-  const dismissLeads = (leads: LostLead[]) => {
+  const dismissLeads = (leads: Pick<LostLead, 'dispatchId' | 'runId' | 'taskId' | 'coordinator' | 'title' | 'agentType' | 'path'>[]) => {
     if (!leads.length) return
     writeLeads(markDismissed(readLeads(), leads))
     for (const l of leads) restoredHere.add(l.dispatchId)
@@ -1563,9 +1566,16 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
   orca.panels.handle('sidebar.removeWorktree', async ({ workspaceId, force }) => {
     const { rows } = await refresh()
-    const result = await removeWorktree(run, rows.find((r) => r.id === workspaceId), force === true)
-    // The worktree is gone, so the leads Orca lost in it can no longer be restored: drop them too.
-    if (result.removed) try { dismissLeads((latest?.lostLeads ?? []).filter((l) => l.worktreeId === workspaceId)) } catch (e) { orca.log(`dismissing leads of ${workspaceId} failed: ${(e as Error).message}`) }
+    const row = rows.find((r) => r.id === workspaceId)
+    const result = await removeWorktree(run, row, force === true)
+    // The worktree is gone, so its leads can no longer be restored: drop the ones already lost in it, and
+    // the live ones the ledger knows there (removing closes their terminal, which Orca records as a failed
+    // worker, so they would come back as "Asleep" rows with no worktree). Best effort; the removal stands.
+    if (result.removed) try {
+      const lostHere = (latest?.lostLeads ?? []).filter((l) => l.worktreeId === workspaceId)
+      const liveHere = leadsOfPath(readLeads(), row?.path).filter((e) => !lostHere.some((l) => l.dispatchId === e.dispatchId))
+      dismissLeads([...lostHere, ...liveHere])
+    } catch (e) { orca.log(`dismissing leads of ${workspaceId} failed: ${(e as Error).message}`) }
     refreshSoon()
     return result
   })

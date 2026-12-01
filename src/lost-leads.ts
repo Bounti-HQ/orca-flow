@@ -23,6 +23,11 @@
 // Relink (unlinkedCandidates → relinkDecision → relinkLead). The ledger keeps each lead's provider
 // conversation and every dispatch it ran under, so a lead is recognised in any terminal.
 //
+// A lead whose worktree is gone from disk is never offered, whatever the ledger or Orca says: Orca
+// refuses Restore (`worker_workspace_gone`), so the row would only dangle. That covers a worktree
+// removed from the sidebar, from Orca's own UI or with `orca worktree rm`. A lead whose path is not
+// known is still offered. Nothing is written to the ledger for it; it is just left out.
+//
 // Placement: a lead shows under the coordinator the ledger (LEADS_FILE, written while it was live)
 // names, else the one the remembered owners name for its Orca session, else the coordinator whose
 // session ran its run, else the coordinator whose folder it ran in.
@@ -325,8 +330,9 @@ export const genericTitle = (title: string | null | undefined, agent: string | n
  * the run's newer workers in the candidate's workspace, to leave out a lead some follow-up already
  * continued (Restore, Relink, or its coordinator mailing it), and its tasks, to mark one whose task
  * moved on (movedOn: no Restore for it, only the user's Reattach). Titles: the ledger's, else the recovery file's, else the task's.
+ * A lead whose worktree path no longer exists (`exists`) is left out: it cannot be restored.
  */
-export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map<string, RecoveredLead> = new Map(), now = Date.now()): Promise<FoundLead[]> {
+export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map<string, RecoveredLead> = new Map(), now = Date.now(), exists: (path: string) => boolean = existsSync): Promise<FoundLead[]> {
   const runs: { id: string }[] = (await run(['orchestration', 'run-list', '--limit', '30', '--full']))?.runs ?? []
   const found: FoundLead[] = []
   let shows = 0
@@ -383,6 +389,9 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
     if (!lost.length) continue
     const tasks: { id?: string; title?: string; status?: string; dispatchId?: string | null }[] = (await run(['orchestration', 'task-list', '--run', r.id]).catch(() => null))?.tasks ?? []
     for (const [id, s] of lost) {
+      // Its worktree was removed (here, in Orca, or by `orca worktree rm`): Restore could never work, so it is not offered.
+      const gonePath = s.worker?.worktreeId?.split('::')[1] ?? ledger[id]?.path ?? null
+      if (worktreeGone(gonePath, exists)) continue
       const t = tasks.find((t) => t.id === s.dispatch?.taskId)
       // Its task moved on (retried, settled by someone else): shown for the user's Reattach, never offered for Restore.
       const latestOfTask = s.dispatch?.taskId ? (await run(['orchestration', 'dispatch-show', '--task', s.dispatch.taskId, '--full']).catch(() => null))?.dispatch?.id ?? null : null
@@ -535,6 +544,17 @@ export async function restoreLead(run: Run, lead: LostLead, from: string, coordi
   return { dispatchId: lead.dispatchId, ok: true, restored, ...(warnings.length ? { warnings } : {}) }
 }
 
+/** A known worktree path that is no longer on disk. An unknown (null) path is not gone: the lead is still offered. */
+export const worktreeGone = (path: string | null | undefined, exists: (path: string) => boolean = existsSync): boolean => !!path && !exists(path)
+
+/**
+ * The ledger's leads that ran in the worktree at `path` and are still offered: the live leads that just
+ * lost their worktree when it was removed, which Orca's own record of them (worker failed, terminal closed)
+ * would otherwise bring back as an "Asleep" row. Dismissing them (markDismissed) keeps them away.
+ */
+export const leadsOfPath = (ledger: LeadLedger, path: string | null | undefined): LeadRecord[] =>
+  path ? Object.values(ledger).filter((e) => e.path === path && !e.dismissedAt) : []
+
 /** The ledger's entry for a lead, or a bare one when it was never seen live. */
 const entryOf = (ledger: LeadLedger, lead: Pick<LostLead, 'dispatchId' | 'runId' | 'taskId' | 'coordinator' | 'title' | 'agentType' | 'path'>): LeadRecord =>
   ledger[lead.dispatchId] ?? { dispatchId: lead.dispatchId, runId: lead.runId, taskId: lead.taskId, coordinator: lead.coordinator, coordinatorHandle: null, coordinatorPane: null, title: lead.title, agentType: lead.agentType, path: lead.path, paneKey: '', orcaSession: null, seen: '' }
@@ -591,6 +611,22 @@ export function ledgerEntryOf(probe: ConversationProbe, ledger: LeadLedger): Lea
   const matched = Object.values(ledger).filter((e) => sameConversation(e, probe))
   const current = uniq(matched.map((e) => currentDispatch(e.dispatchId, ledger))).map((id) => ledger[id]).filter((e): e is LeadRecord => Boolean(e))
   return current.sort((a, b) => b.seen.localeCompare(a.seen) || (b.links?.length ?? 0) - (a.links?.length ?? 0))[0] ?? null
+}
+
+/**
+ * Pure: the dispatches of the leads whose conversation runs in a live agent right now, wherever it runs:
+ * each live probe's ledger entry (ledgerEntryOf), followed along restoredAs, with the dispatches it ran
+ * under before. Only used to hide lost rows, so there is no pane filter (a lead restarted in the very
+ * terminal and pane of its dead dispatch is bound to that dispatch in Orca's lineage, yet it is not
+ * lost) and a dismissed lead counts too. A lead that runs must never also show as "Asleep · Restore".
+ */
+export function runningLeads(agents: LiveProbe[], ledger: LeadLedger): Set<string> {
+  const out = new Set<string>()
+  for (const agent of agents) {
+    const entry = ledgerEntryOf(agent, ledger)
+    if (entry) for (const id of [entry.dispatchId, ...(entry.links ?? [])]) out.add(id)
+  }
+  return out
 }
 
 /**
