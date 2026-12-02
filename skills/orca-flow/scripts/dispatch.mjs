@@ -585,7 +585,8 @@ export async function dispatchCommand(args, deps) {
 
   const base = ['orchestration', 'worker-start']
   for (const k of PASSTHROUGH) if (k !== 'retry-request' && flags[k] !== undefined && flags[k] !== true) base.push(`--${k}`, String(flags[k]))
-  for (const k of BOOLEAN_PASSTHROUGH) if (flags[k]) base.push(`--${k}`)
+  // A lead stays open by default: its chat is the one the user keeps using. Once, even if the caller also passed it.
+  for (const k of BOOLEAN_PASSTHROUGH) if (flags[k] || (req.role === 'lead' && k === 'keep-open')) base.push(`--${k}`)
   let input
   const stdin = () => (input ??= flags['spec-file'] === '-' ? deps.readStdin() : undefined)
 
