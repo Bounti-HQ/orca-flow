@@ -276,7 +276,8 @@ test('a lost lead’s menu takes Priority, Open PR and Remove worktree from its 
   const app = readFileSync(new URL('./panel/app.ts', import.meta.url).pathname, 'utf8')
   assert.match(app, /snap\.lostLeads\?\.find\(\(l\) => `lost:\$\{l\.dispatchId\}` === id\)/, 'the contextmenu handler finds the lead by its pane key')
   const menu = app.slice(app.indexOf('function lostMenu('), app.indexOf('/** The menu a button opens with a click'))
-  assert.match(menu, /snap\?\.rows\.find\(\(r\) => r\.id === l\.worktreeId\)/)
+  assert.match(menu, /worktreeRowOf\(snap\?\.rows \?\? \[\], l\)/, 'the row is found by path (worktreeRowOf), not by the lead’s worktreeId')
+  assert.ok(!/r\.id === l\.worktreeId/.test(app), 'a row is never matched on a lead’s worktreeId')
   const order = ['restoreLeads([l.dispatchId])', 'restoreLeads(restoreAll.ids', "'separator'", "chips: 'Priority'", 'Open PR #', "label: 'Dismiss'", 'Remove worktree'].map((t) => menu.indexOf(t))
   assert.ok(order.every((i) => i >= 0) && order.every((i, k) => k === 0 || i > order[k - 1]), `menu order: ${order}`)
   assert.match(menu, /sidebar\.dismissLead/)
@@ -317,8 +318,9 @@ test('Dismiss is kept in the ledger: the lead leaves the snapshot, and no prunin
   // The sidebar request is wired in the worker, and Remove worktree drops the leads lost in that worktree.
   const worker = readFileSync(new URL('./worker.ts', import.meta.url).pathname, 'utf8')
   assert.match(worker, /orca\.panels\.handle\('sidebar\.dismissLead'/)
-  const removal = worker.slice(worker.indexOf("handle('sidebar.removeWorktree'"), worker.indexOf("handle('sidebar.removeWorktree'") + 900)
-  assert.match(removal, /result\.removed[\s\S]*l\.worktreeId === workspaceId/)
+  const removal = worker.slice(worker.indexOf("handle('sidebar.removeWorktree'"), worker.indexOf("handle('sidebar.removeWorktree'") + 2400)
+  assert.match(removal, /result\.removed[\s\S]*leadsOfWorktree\(lostPlaced/, 'the lost and live leads of that worktree, found by path')
+  assert.ok(!/l\.worktreeId === workspaceId/.test(worker), 'a lead’s worktreeId is Orca’s, never a row id')
 })
 
 test('a lead whose worktree is gone from disk is not offered; one whose path exists, or is unknown, still is', async () => {
