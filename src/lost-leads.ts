@@ -36,6 +36,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Attempt, CoordinatorInfo, Lineage, Owners } from './coordinators.ts'
 import { writeJsonFile } from './coordinators.ts'
+import { leadInWorktree, samePath } from './rank.ts'
 import type { Capacity, LostLead, RestoreOutcome, Unlinked, WorkspaceRow } from './protocol.ts'
 
 /** Which coordinator and run each lead belongs to, and what Restore needs, recorded while it is live. */
@@ -477,7 +478,8 @@ export function placeAll(found: FoundLead[], ctx: { ledger: LeadLedger; owners: 
     const runHandle = ctx.runs.find((r) => r.id === f.runId)?.terminal ?? null
     const coordinator = placeLostLead(f, { ...ctx, runHandle })
     const { paneKey: _pane, orcaSession: _session, conversation: _conversation, ...lead } = f
-    return { ...lead, coordinator, repo: repoOf(f.path, coordinator), sender: senderFor({ ...f, coordinator }, { ...ctx, runHandle }) }
+    const folder = ctx.coordinators.find((c) => f.path && (samePath(f.path, c.dir) || f.path.startsWith(`${c.dir.replace(/\/+$/, '')}/`)))?.key
+    return { ...lead, coordinator, repo: repoOf(f.path, coordinator), sender: senderFor({ ...f, coordinator }, { ...ctx, runHandle }), ...(folder ? { folder } : {}) }
   }).sort((a, b) => a.lostAt - b.lostAt || a.dispatchId.localeCompare(b.dispatchId))
 }
 
@@ -553,7 +555,17 @@ export const worktreeGone = (path: string | null | undefined, exists: (path: str
  * would otherwise bring back as an "Asleep" row. Dismissing them (markDismissed) keeps them away.
  */
 export const leadsOfPath = (ledger: LeadLedger, path: string | null | undefined): LeadRecord[] =>
-  path ? Object.values(ledger).filter((e) => e.path === path && !e.dismissedAt) : []
+  path ? Object.values(ledger).filter((e) => samePath(e.path, path) && !e.dismissedAt) : []
+
+/**
+ * Pure: every lead that ran in worktree `wt` and is still offered: the lost ones (matched by path or
+ * Orca's worktree id, see leadInWorktree) and the ledger's leads at its path, a lead whose worktreeId
+ * is '' included. Each once. These are what a removal dismisses, and what a failed one tells.
+ */
+export function leadsOfWorktree(lost: LostLead[], ledger: LeadLedger, wt: { id: string; path?: string | null }): (LostLead | LeadRecord)[] {
+  const here = lost.filter((l) => !ledger[l.dispatchId]?.dismissedAt && leadInWorktree(l, wt))
+  return [...here, ...leadsOfPath(ledger, wt.path).filter((e) => !here.some((l) => l.dispatchId === e.dispatchId))]
+}
 
 /** The ledger's entry for a lead, or a bare one when it was never seen live. */
 const entryOf = (ledger: LeadLedger, lead: Pick<LostLead, 'dispatchId' | 'runId' | 'taskId' | 'coordinator' | 'title' | 'agentType' | 'path'>): LeadRecord =>
