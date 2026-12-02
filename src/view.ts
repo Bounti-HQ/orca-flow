@@ -312,14 +312,12 @@ export type LostWorkspaceMenu = { id: string; priority: WorkspaceRow['priority']
  * when the worktree is gone), the same worktree actions as a sleeping lead's menu: Priority, Open PR
  * (only when it has one) and Remove worktree (only when canRemove allows it). `row` is found by
  * worktreeRowOf (src/rank.ts), by path: a lead's worktreeId is no row id. A lead with no row to act
- * on says why in `noWorktree`, a header under Dismiss.
+ * on gets none of them. A lead that ran in a coordinator's folder (`folder`) never has a worktree row.
  */
-export function lostMenuPlan(l: LostLead, all: LostLead[], coordinator: string, row?: WorkspaceRow | null, folderOwner: string = coordinator): {
+export function lostMenuPlan(l: LostLead, all: LostLead[], coordinator: string, row?: WorkspaceRow | null): {
   head: { restore: true } | { reattach: true } | { cantRestore: string; tip: string }
   restoreAll: { ids: string[]; key: string } | null
   workspace: LostWorkspaceMenu | null
-  /** Why the menu has no Remove worktree (or Priority, Open PR): the lead ran in a coordinator's folder, or its worktree is not in Orca. */
-  noWorktree: string | null
   dismiss: true
 } {
   // A coordinator's folder is no worktree, whatever row stands for it.
@@ -331,7 +329,6 @@ export function lostMenuPlan(l: LostLead, all: LostLead[], coordinator: string, 
       : l.sender ? { restore: true } : { cantRestore: `Can't restore yet: ${coordinator} is asleep`, tip: lostTip(l, coordinator) },
     restoreAll: mine.length >= 2 ? { ids: mine.map((x) => x.dispatchId), key: `restore:${l.coordinator}` } : null,
     workspace: worktree ? { id: worktree.id, priority: worktree.priority, pr: worktree.pr ? { number: worktree.pr.number, url: worktree.pr.url } : null, canRemove: canRemove(worktree) } : null,
-    noWorktree: l.folder ? `Ran in ${folderOwner}'s folder: no worktree to remove` : row ? null : 'Its worktree is not in Orca',
     dismiss: true
   }
 }

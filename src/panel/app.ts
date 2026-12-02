@@ -1210,8 +1210,7 @@ function lostMenu(l: LostLead): MenuItem[] {
   const target = `agent:lost:${l.dispatchId}`
   // By path: a lead's worktreeId (Orca's `<repoId>::<path>`) is never a row's id (`identity:…`).
   const row = worktreeRowOf(snap?.rows ?? [], l)
-  const names = snap?.coordinators ?? []
-  const { head, restoreAll, workspace: ws, noWorktree } = lostMenuPlan(l, snap?.lostLeads ?? [], coordinatorName(l.coordinator, names), row, coordinatorName(l.folder ?? l.coordinator, names))
+  const { head, restoreAll, workspace: ws } = lostMenuPlan(l, snap?.lostLeads ?? [], coordinatorName(l.coordinator, snap?.coordinators ?? []), row)
   const items: MenuItem[] = [
     'restore' in head ? { label: 'Restore', icon: 'restart', run: () => void restoreLeads([l.dispatchId]) }
       : 'reattach' in head ? { label: 'Reattach', icon: 'restart', run: () => void reattachLead({ dispatchId: l.dispatchId }) }
@@ -1232,8 +1231,6 @@ function lostMenu(l: LostLead): MenuItem[] {
   }
   items.push({ label: 'Dismiss', icon: 'x', run: () => inline(target, 'Dismissing…', 'Dismissed', () => orca.plugin.request('sidebar.dismissLead', { dispatchId: l.dispatchId })) })
   if (ws?.canRemove && row) items.push('separator', { label: 'Remove worktree', icon: 'trash', danger: true, run: () => removeWorktree(row, target) })
-  // Said, not silently missing: why this lead has no worktree to remove.
-  else if (noWorktree) items.push('separator', { header: esc(noWorktree) })
   return items
 }
 /** The menu a button opens with a click (its key, as `menuTarget`), or null for anything else. */

@@ -45,12 +45,12 @@ test('a lost lead finds its worktree row by path, with the ids Orca really gives
   const pr = { number: 7, url: 'https://github.com/o/r/pull/7', state: 'merged', checks: null }
   const plan = lostMenuPlan(lead, lost, 'bounti', worktreeRowOf([des326({ pr })], lead))
   assert.deepEqual(plan.workspace, { id: 'identity:wt2:local:7f0c2a', priority: 'P2', pr: { number: 7, url: pr.url }, canRemove: true })
-  assert.equal(plan.noWorktree, null)
+  assert.ok(!('noWorktree' in plan), 'no reason line in the menu')
   // No row of that path (the worktree is not in Orca): said.
   assert.equal(worktreeRowOf([row('identity:wt2:local:aa11', DES_340)], lead), undefined)
   const none = lostMenuPlan(lead, lost, 'bounti', undefined)
   assert.equal(none.workspace, null)
-  assert.equal(none.noWorktree, 'Its worktree is not in Orca')
+  assert.ok(!('noWorktree' in none), 'no reason line when its worktree is not in Orca: just Restore and Dismiss')
   assert.equal(none.dismiss, true)
 })
 
@@ -74,7 +74,7 @@ test('the match is by path whichever id or path a lead has, and a coordinator’
   assert.equal(worktreeRowOf([row('folder:bounti', BOUNTI_DIR, { folderOf: 'bounti' })], { worktreeId: '', path: BOUNTI_DIR }), undefined)
 })
 
-test('a lead that ran in a coordinator’s folder keeps Dismiss and says why it has no Remove worktree', async () => {
+test('a lead that ran in a coordinator’s folder keeps Dismiss, with no worktree actions and no reason line', async () => {
   const lost = await lostNow()
   const inFolder = lost.find((l) => l.dispatchId === 'ctx_9526d848b6a9')!
   assert.equal(inFolder.path, BOUNTI_DIR)
@@ -83,9 +83,9 @@ test('a lead that ran in a coordinator’s folder keeps Dismiss and says why it 
   // Even with a row standing on that folder's path: nothing to act on.
   const folderRow = row('identity:wt2:local:f', BOUNTI_DIR, { folderOf: 'bounti' })
   for (const r of [undefined, folderRow, row('identity:wt2:local:g', BOUNTI_DIR)]) {
-    const plan = lostMenuPlan(inFolder, lost, 'bounti', r, 'Bounti')
+    const plan = lostMenuPlan(inFolder, lost, 'bounti', r)
     assert.equal(plan.workspace, null, 'no Priority, Open PR or Remove worktree')
-    assert.equal(plan.noWorktree, "Ran in Bounti's folder: no worktree to remove")
+    assert.ok(!('noWorktree' in plan), 'no reason line for a coordinator’s folder either')
     assert.equal(plan.dismiss, true)
   }
 })
