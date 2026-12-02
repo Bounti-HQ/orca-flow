@@ -95,9 +95,10 @@ export type Lineage = {
 /**
  * One dispatch of a live worker pane: its run and task, whether it is kept open after it reports (how
  * leads are started), and the task it was started from (a worker's helper has one; a lead its run's
- * coordinator started has none).
+ * coordinator started has none). `keepable`: its terminal is Orca's own, with no retain and no release
+ * asked for yet, so `worker-keep-open` still has something to do (src/keep-leads-open.ts).
  */
-export type Attempt = { dispatchId: string; runId: string; taskId: string; keptOpen: boolean; parentTask?: string | null }
+export type Attempt = { dispatchId: string; runId: string; taskId: string; keptOpen: boolean; parentTask?: string | null; keepable?: boolean }
 
 /** Dispatch states after which the agent no longer holds its task: it reported, or was ended. */
 const SETTLED = new Set(['succeeded', 'failed', 'abandoned', 'cancelled', 'canceled', 'stopped'])
@@ -315,7 +316,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false): Pr
     const listed = await run(['orchestration', 'worker-list', '--run', r.id, '--full']).catch(() => null)
     if (!listed) continue
     // The full record names fields differently from the concise one: read both.
-    const rows = (listed.workers ?? []).map((w: any) => ({ terminal: w.terminal ?? w.agentTerminalHandle, state: w.state ?? w.workerState, terminalState: w.terminalState, taskId: w.taskId, dispatchId: w.dispatchId, parentTask: w.projection?.parent?.taskId, keptOpen: w.resource?.retainedReason === 'user_requested' }))
+    const rows = (listed.workers ?? []).map((w: any) => ({ terminal: w.terminal ?? w.agentTerminalHandle, state: w.state ?? w.workerState, terminalState: w.terminalState, taskId: w.taskId, dispatchId: w.dispatchId, parentTask: w.projection?.parent?.taskId, keptOpen: w.resource?.retainedReason === 'user_requested', keepable: w.resource?.ownershipState === 'owned' && !w.resource.retainedReason && (w.resource.releaseState ?? 'not_requested') === 'not_requested' && w.terminalState !== 'released' }))
     const active = rows.filter((w: any) => w.terminal && w.terminalState !== 'released')
     if (active.length === 0) {
       // A new run gets its first worker a moment after it is created; only an older one is quiet.
@@ -340,7 +341,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false): Pr
       if (dispatchOf.get(pane) !== 'open') {
         dispatchOf.set(pane, SETTLED.has(w.state) ? 'settled' : 'open')
         if (typeof w.dispatchId === 'string') dispatchIdOf.set(pane, w.dispatchId)
-        if (typeof w.dispatchId === 'string' && typeof w.taskId === 'string') attemptOf.set(pane, { dispatchId: w.dispatchId, runId: r.id, taskId: w.taskId, keptOpen: w.keptOpen, parentTask: typeof w.parentTask === 'string' ? w.parentTask : null })
+        if (typeof w.dispatchId === 'string' && typeof w.taskId === 'string') attemptOf.set(pane, { dispatchId: w.dispatchId, runId: r.id, taskId: w.taskId, keptOpen: w.keptOpen, keepable: w.keepable, parentTask: typeof w.parentTask === 'string' ? w.parentTask : null })
       }
     }
   }

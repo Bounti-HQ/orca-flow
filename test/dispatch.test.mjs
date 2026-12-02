@@ -89,6 +89,25 @@ test("dispatch passes the user's explicit agent, model and effort straight throu
   assert.deepEqual(lead.capacityCalls, [{ repo: 'id:r1' }], 'an unknown selector is priced as given')
 })
 
+test('--role lead adds --keep-open once, with or without the flag; a worker never gets it unless asked', async () => {
+  const leadNoFlag = fakeDeps()
+  await dispatchCommand(argsOf({ role: 'lead', worktree: 'new-top-level', repo: 'id:r1', name: 'x', spec: 's' }, 'dispatch'), leadNoFlag)
+  assert.equal(starts(leadNoFlag)[0].args.filter((a) => a === '--keep-open').length, 1, 'a lead without the flag gets it once')
+
+  const leadFlag = fakeDeps()
+  await dispatchCommand(argsOf({ role: 'lead', worktree: 'new-top-level', repo: 'id:r1', name: 'x', 'keep-open': true, spec: 's' }, 'dispatch'), leadFlag)
+  assert.equal(starts(leadFlag)[0].args.filter((a) => a === '--keep-open').length, 1, 'a lead with the flag gets it once')
+
+  const worker = fakeDeps()
+  await dispatchCommand(argsOf({ role: 'worker', kind: 'simple', worktree: 'current', spec: 'do it' }, 'dispatch'), worker)
+  assert.equal(starts(worker)[0].args.includes('--keep-open'), false, 'a worker without the flag does not get it')
+
+  const dry = fakeDeps()
+  await dispatchCommand(argsOf({ role: 'lead', worktree: 'new-top-level', repo: 'id:r1', name: 'x', spec: 's', 'dry-run': true }, 'dispatch'), dry)
+  assert.equal(starts(dry).length, 0, 'dry run starts nothing')
+  assert.match(dry.output[0], /--keep-open/, 'dry run shows the flag on a lead')
+})
+
 test('the capacity gate prices a new worktree by the repo name its --repo selector names', async () => {
   const byId = fakeDeps({ repos: { 'id:r1': 'mono' } })
   await dispatchCommand(argsOf({ role: 'lead', worktree: 'new-top-level', repo: 'id:r1', name: 'x', spec: 's' }, 'dispatch'), byId)
