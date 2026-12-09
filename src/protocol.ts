@@ -342,6 +342,8 @@ export type LostLead = {
   lostAt: number
   /** The live terminal Restore sends from (its run's coordinator); null: that coordinator is asleep. */
   sender: string | null
+  /** Orca has its run on a live coordinator terminal: a Restore that failed because the run was lost can go again. */
+  runHeld?: true
   /** How it was lost: Orca's restart (the default), a worker-stop, or its terminal closed. */
   cause?: 'restart' | 'stopped' | 'closed'
   /** Its task moved on (retried or settled by someone else): no Restore, only the user's Reattach. */

@@ -10,9 +10,23 @@
 // gives the sidebar's skill-reload note to a session a "Reload skills" request names
 // (reload-check.mjs): a compaction or a resume is a turn boundary too. Any error: exit 0, no output.
 //
-// Environment for tests: HOME moves ~ (and ~/orca/coordinators), ORCA_FLOW_DIR moves ~/.orca-flow.
+// A coordinator's session that resumes (source `resume`: Orca restored it after a restart, or the
+// sidebar woke it, each time in a new terminal) takes back the run its earlier terminal coordinated,
+// with the same function as `orca-flow resume` (resume.mjs), and is told which in one line. Not on
+// `startup`: a new conversation in a coordinator folder is a handover target or a manual split,
+// which get their run named and claim it themselves, or a fresh coordinator whose first turn runs
+// `orca-flow resume` (roles/coordinator.md). Never while a handover is pending in that folder (its
+// target runs run-use itself and must not resume). Bounded: every Orca call shares RESUME_BUDGET_MS,
+// inside the hook's 10 s timeout; on any error or timeout no run changes hands and the note says to
+// run `orca-flow resume` by hand.
+//
+// Environment for tests: HOME moves ~ (and ~/orca/coordinators), ORCA_FLOW_DIR moves ~/.orca-flow,
+// ORCA_CLI_BIN_DIR moves the orca command, ORCA_FLOW_RESUME_BUDGET_MS shortens the take-back's budget.
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { coordinatorDirOf, coordinatorRecords, HANDOVER_FILE, ownedBySession, resumeNote, takeBackRun } from './resume.mjs'
 import { flowDir, recordedRole } from './roles.mjs'
 import { firstPromptOf, hookRole, skillOf } from './stop-check.mjs'
 import { reloadNote } from './reload-check.mjs'
@@ -43,13 +57,53 @@ export function bootstrap(input, { env = process.env, home = homedir(), script =
   return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: leadBootstrap(skillOf(script)) } }
 }
 
-/** Both notes this hook gives, in one output: a lead's bootstrap and, on resume or compact, the skill-reload note. */
+/** How long the whole take-back may spend on Orca calls (the hook's own timeout is 10 s). */
+export const RESUME_BUDGET_MS = 7_000
+
+/** `orca <args> --json`, synchronous, within what is left of `deadline`; the result, or a throw. */
+export function orcaWithin(deadline, env = process.env, now = Date.now) {
+  const bin = [env.ORCA_CLI_BIN_DIR && join(env.ORCA_CLI_BIN_DIR, 'orca'), '/Applications/Orca.app/Contents/Resources/bin/orca'].find((p) => p && existsSync(p)) ?? 'orca'
+  return (args) => {
+    const left = deadline - now()
+    if (left < 250) throw new Error('out of time')
+    const parsed = JSON.parse(execFileSync(bin, [...args, '--json'], { encoding: 'utf8', env, maxBuffer: 32 * 1024 * 1024, timeout: left, stdio: ['ignore', 'pipe', 'ignore'] }))
+    if (!parsed.ok) throw new Error(parsed.error?.message ?? `orca ${args.join(' ')} failed`)
+    return parsed.result
+  }
+}
+
+/**
+ * A resumed coordinator session takes back its run (takeBackRun): only on source `resume`, in a
+ * coordinator folder (~/orca/coordinators/<name>), from an Orca terminal, with no handover pending
+ * there, and only a run whose closed terminal was this conversation's (ownedBySession). Returns the
+ * line for the coordinator, or null when this is not such a session.
+ */
+export function coordinatorResume(input, { env = process.env, home = homedir(), orca } = {}) {
+  if (input?.source !== 'resume' || !env.ORCA_TERMINAL_HANDLE) return null
+  const root = join(home, 'orca', 'coordinators')
+  const dir = coordinatorDirOf(input.cwd || process.cwd(), root)
+  if (!dir || !existsSync(join(dir, 'coordinator.json')) || existsSync(join(dir, HANDOVER_FILE))) return null
+  try {
+    const coordinators = coordinatorRecords(root)
+    const out = takeBackRun({
+      orca: orca ?? orcaWithin(Date.now() + (Number(env.ORCA_FLOW_RESUME_BUDGET_MS) || RESUME_BUDGET_MS), env), me: env.ORCA_TERMINAL_HANDLE, here: dir, coordinators,
+      owned: (handle) => ownedBySession(handle, input.session_id, coordinators)
+    })
+    return resumeNote(out)
+  } catch (e) {
+    return `Orca Flow could not check this terminal's run at resume (${e.message}): run \`orca-flow resume\` once.`
+  }
+}
+
+/** Every note this hook gives, in one output: a lead's bootstrap, a resumed coordinator's run and, on resume or compact, the skill-reload note. */
 export function startNotes(input, options = {}) {
   let lead = null
   let reload = null
+  let run = null
   try { lead = bootstrap(input, options)?.hookSpecificOutput.additionalContext ?? null } catch {}
+  try { run = coordinatorResume(input, options) } catch {}
   if (input?.source === 'resume' || input?.source === 'compact') try { reload = reloadNote(input, 'SessionStart', options) } catch {}
-  const text = [lead, reload].filter(Boolean).join('\n\n')
+  const text = [lead, run, reload].filter(Boolean).join('\n\n')
   return text ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } } : null
 }
 

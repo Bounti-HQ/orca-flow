@@ -451,7 +451,8 @@ export const busy = (text: string) => `<span class="rstatus pending"><span class
  * when the step stopped without failing (refused by a guard, or not confirmed yet). `text` is a short
  * label; `detail` is the full readable reason with its recovery, reachable by hover, focus and click.
  */
-export type RowStatus = { text: string; tone: 'pending' | 'ok' | 'bad' | 'warn'; detail?: string }
+/** `untilHeld`: a Restore failure because the coordinator lost these leads' run; it goes once Orca has their run on a live coordinator terminal again (clearHeldRestores). */
+export type RowStatus = { text: string; tone: 'pending' | 'ok' | 'bad' | 'warn'; detail?: string; untilHeld?: string[] }
 
 /** Starts every ownership refusal of handover.ts (transferPlan, requirePlannedOwnership); the panel shows it as "Handover blocked". */
 export const OWNERSHIP_REFUSAL = 'Handover is blocked: this coordinator still owns'
@@ -532,6 +533,21 @@ function knownError(text: string): ErrorView | null {
 export function failedStatus(raw: string, fallback = 'Failed'): RowStatus {
   const v = explainError(raw, fallback)
   return { text: v.short, tone: v.tone, detail: v.detail }
+}
+
+/**
+ * Pure: drops the Restore failures that said a coordinator lost its leads' run (`untilHeld`) once
+ * the snapshot says Orca has each of those runs on a live coordinator terminal again (`runHeld`), or
+ * the lead is no longer lost: the row then offers Restore again at once. True when one went.
+ */
+export function clearHeldRestores(status: Map<string, RowStatus>, lost: Pick<LostLead, 'dispatchId' | 'runHeld'>[] | undefined): boolean {
+  const byId = new Map((lost ?? []).map((l) => [l.dispatchId, l]))
+  let changed = false
+  for (const [key, st] of status) {
+    if (!st.untilHeld?.length || st.tone === 'pending') continue
+    if (st.untilHeld.every((id) => !byId.has(id) || byId.get(id)!.runHeld)) { status.delete(key); changed = true }
+  }
+  return changed
 }
 
 /**

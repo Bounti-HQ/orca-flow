@@ -284,6 +284,23 @@ const QUIET_RECHECK_MS = 5 * 60_000
 /** Where a closed terminal ran never changes, so it is looked up once. */
 const dirOfClosed = new Map<string, string | null>()
 
+/** The pane a dispatch was assigned to (`worker-show --full`, `dispatch.assigneePaneKey`): it never changes, so it is read once. */
+const assignedPane = new Map<string, string | null>()
+
+/**
+ * Pure: Orca's pane-key equivalence. A pane key is `<tabId>:<leafId>`; two keys name the same pane
+ * when they are equal or share the leaf UUID (a restored pane keeps its leaf).
+ */
+export function samePane(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  const leaf = (k: string) => (k.includes(':') ? k.slice(k.lastIndexOf(':') + 1) : '')
+  return !!leaf(a) && leaf(a) === leaf(b)
+}
+
+/** A worker row whose task really ended with its worker_done (not failed or abandoned by Orca's recovery). */
+const settledByReport = (w: { state?: string; stage?: string }) => w.stage === 'settled' || w.state === 'succeeded'
+
 /** The folder a terminal ran in, from Orca's record of it (kept after the terminal closes). */
 export function dirOfTerminalRecord(t: { worktreePath?: string; worktreeId?: string } | null | undefined): string | null {
   return t?.worktreePath || t?.worktreeId?.split('::')[1] || null
@@ -310,13 +327,15 @@ export async function loadLineage(run: Run, now = Date.now(), force = false): Pr
   const dispatchIdOf = new Map<string, string>()
   const attemptOf = new Map<string, Attempt>()
   const coordinating = new Set<string>()
+  /** Settled dispatches whose terminal handle is gone: matched to a live pane by their assigned pane after every run is read. */
+  const byPane: { w: any; runId: string; handle: string }[] = []
   for (const r of runs.runs ?? []) {
     const handle: string | null = r.coordinator_handle
     if (!handle || (!force && now - (quietRuns.get(r.id) ?? -Infinity) < QUIET_RECHECK_MS)) continue
     const listed = await run(['orchestration', 'worker-list', '--run', r.id, '--full']).catch(() => null)
     if (!listed) continue
     // The full record names fields differently from the concise one: read both.
-    const rows = (listed.workers ?? []).map((w: any) => ({ terminal: w.terminal ?? w.agentTerminalHandle, state: w.state ?? w.workerState, terminalState: w.terminalState, taskId: w.taskId, dispatchId: w.dispatchId, parentTask: w.projection?.parent?.taskId, keptOpen: w.resource?.retainedReason === 'user_requested', keepable: w.resource?.ownershipState === 'owned' && !w.resource.retainedReason && (w.resource.releaseState ?? 'not_requested') === 'not_requested' && w.terminalState !== 'released' }))
+    const rows = (listed.workers ?? []).map((w: any) => ({ terminal: w.terminal ?? w.agentTerminalHandle, state: w.state ?? w.workerState, stage: w.projection?.stage?.detail, terminalState: w.terminalState, taskId: w.taskId, dispatchId: w.dispatchId, parentTask: w.projection?.parent?.taskId, keptOpen: w.resource?.retainedReason === 'user_requested', keepable: w.resource?.ownershipState === 'owned' && !w.resource.retainedReason && (w.resource.releaseState ?? 'not_requested') === 'not_requested' && w.terminalState !== 'released' }))
     const active = rows.filter((w: any) => w.terminal && w.terminalState !== 'released')
     if (active.length === 0) {
       // A new run gets its first worker a moment after it is created; only an older one is quiet.
@@ -334,7 +353,12 @@ export async function loadLineage(run: Run, now = Date.now(), force = false): Pr
     }
     for (const w of active) {
       const pane = paneOf.get(w.terminal)
-      if (!pane) continue
+      if (!pane) {
+        // Its terminal handle is gone (Orca restarted and restored the pane with a new handle): a
+        // dispatch whose task it reported done may still be matched by the pane it was assigned to.
+        if (typeof w.dispatchId === 'string' && typeof w.taskId === 'string' && settledByReport(w)) byPane.push({ w, runId: r.id, handle })
+        continue
+      }
       const creator = typeof w.parentTask === 'string' ? terminalOfTask.get(w.parentTask) : undefined
       dispatcherOf.set(pane, creator && creator !== w.terminal && paneOf.has(creator) ? creator : handle)
       // A follow-up sent to a settled worker opens a new dispatch on the same terminal: any open one wins.
@@ -344,6 +368,29 @@ export async function loadLineage(run: Run, now = Date.now(), force = false): Pr
         if (typeof w.dispatchId === 'string' && typeof w.taskId === 'string') attemptOf.set(pane, { dispatchId: w.dispatchId, runId: r.id, taskId: w.taskId, keptOpen: w.keptOpen, keepable: w.keepable, parentTask: typeof w.parentTask === 'string' ? w.parentTask : null })
       }
     }
+  }
+
+  // A pane already bound by its own terminal handle keeps that dispatch; only an unmatched live pane
+  // takes the settled dispatch it was assigned to (same leaf), so a lead that finished before a
+  // restart keeps its normal settled row instead of looking unlinked. A dispatch that failed or was
+  // abandoned (Orca's recovery) is not matched: that lead is relinked as before.
+  const unknown = [...new Set(byPane.map((b) => b.w.dispatchId as string))].filter((id) => !assignedPane.has(id))
+  if (unknown.length && [...new Set(paneOf.values())].some((p) => !dispatchOf.has(p))) {
+    for (let i = 0; i < unknown.length; i += 6) {
+      await Promise.all(unknown.slice(i, i + 6).map(async (id) => {
+        const shown = await run(['orchestration', 'worker-show', '--dispatch', id, '--full']).catch(() => undefined)
+        if (shown !== undefined) assignedPane.set(id, typeof shown?.dispatch?.assigneePaneKey === 'string' ? shown.dispatch.assigneePaneKey : null)
+      }))
+    }
+  }
+  const livePanes = [...new Set(paneOf.values())]
+  for (const { w, runId, handle } of byPane) {
+    const pane = livePanes.find((p) => samePane(p, assignedPane.get(w.dispatchId)))
+    if (!pane || dispatchOf.has(pane)) continue
+    dispatcherOf.set(pane, handle)
+    dispatchOf.set(pane, 'settled')
+    dispatchIdOf.set(pane, w.dispatchId)
+    attemptOf.set(pane, { dispatchId: w.dispatchId, runId, taskId: w.taskId, keptOpen: w.keptOpen, keepable: false, parentTask: typeof w.parentTask === 'string' ? w.parentTask : null })
   }
 
   const dirOfTerminal = new Map<string, string>()
