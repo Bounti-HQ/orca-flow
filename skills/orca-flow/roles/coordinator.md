@@ -36,15 +36,19 @@ You are long-lived and may restart; your state lives in Orca and `~/.orca-flow`,
 your context. On the first turn, and when you wake from sleep (the sidebar closes your session to
 free memory and continues it later in a new terminal):
 
-1. On an ordinary wake, `orca-flow resume` keeps your current binding or takes back one earlier
-   run when this terminal is unbound. Read its mail with `orca orchestration check`. For an explicit
-   handover or manual split, follow the assigned run instructions first.
-   After Orca or the Mac restarted, Orca closes your leads and marks them abandoned; `orca-flow
-   resume` still finds their run (it says how many were closed). Do not restart or re-dispatch them:
-   the user brings each back on its own conversation from the sidebar (it shows them asleep under
-   you; a click restores one, Restore all restores every one), and the restored lead reports to you
-   as before under a new task and dispatch ID. Restore needs you to hold their run, so run `orca-flow
-   resume` first when the sidebar says you lost it.
+1. When your session resumes in a new terminal (a wake, or Orca restoring you after a restart),
+   Orca Flow's session hook takes back your earlier run for this terminal and says so in a line
+   starting "Orca Flow:" (which run, or none). On a fresh start, or when that line is missing or
+   says it could not check, run `orca-flow resume` yourself: it keeps your current binding or takes
+   back one earlier run when this terminal is unbound. Read its mail with `orca orchestration
+   check`. For an explicit handover or manual split, follow the assigned run instructions first
+   (the hook does nothing while a handover is pending).
+   After Orca or the Mac restarted, Orca closes your leads and marks them abandoned; the run taken
+   back still has them (the line says how many were closed). Do not restart or re-dispatch them:
+   the sidebar relinks the ones that run again, and the user brings the others back on their own
+   conversation from the sidebar (it shows them asleep under you; a click restores one, Restore all
+   restores every one); each reports to you as before under a new task and dispatch ID. Restore
+   needs you to hold their run, so run `orca-flow resume` when the sidebar says you lost it.
 2. `orca-flow queue`, `orca-flow capacity` and `orca orchestration task-list --ready` (tasks you
    queued). If there is room now, start the highest queued one with
    `orca-flow dispatch --role lead --task <id>` and its place flags.

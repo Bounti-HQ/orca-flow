@@ -479,7 +479,8 @@ export function placeAll(found: FoundLead[], ctx: { ledger: LeadLedger; owners: 
     const coordinator = placeLostLead(f, { ...ctx, runHandle })
     const { paneKey: _pane, orcaSession: _session, conversation: _conversation, ...lead } = f
     const folder = ctx.coordinators.find((c) => f.path && (samePath(f.path, c.dir) || f.path.startsWith(`${c.dir.replace(/\/+$/, '')}/`)))?.key
-    return { ...lead, coordinator, repo: repoOf(f.path, coordinator), sender: senderFor({ ...f, coordinator }, { ...ctx, runHandle }), ...(folder ? { folder } : {}) }
+    const runHeld = !!runHandle && ctx.live.has(runHandle)
+    return { ...lead, coordinator, repo: repoOf(f.path, coordinator), sender: senderFor({ ...f, coordinator }, { ...ctx, runHandle }), ...(folder ? { folder } : {}), ...(runHeld ? { runHeld: true as const } : {}) }
   }).sort((a, b) => a.lostAt - b.lostAt || a.dispatchId.localeCompare(b.dispatchId))
 }
 
@@ -713,8 +714,35 @@ export function movedOn(task: TaskFact | null | undefined, dispatchId: string, d
 /** Why an unlinked lead is not relinked now. */
 export type UnlinkedReason = Unlinked['reason']
 
-/** One conversation's relink attempts: one in flight at most; after a failure, a wait that grows. */
-export type RelinkMemory = { inFlight?: boolean; failures: number; at: number; sender: string | null; code: string; error: string }
+/**
+ * One conversation's relink attempts: one in flight at most; after a failure, a wait that grows.
+ * `runId` and `runHandle`: the lead's run and the terminal Orca had as its coordinator when the
+ * attempt failed, so a run-lost (`consumer_fenced`) wait ends once another, live terminal holds it.
+ */
+export type RelinkMemory = { inFlight?: boolean; failures: number; at: number; sender: string | null; code: string; error: string; runId?: string; runHandle?: string | null }
+
+/**
+ * Pure: the run-lost waits that are over: a `consumer_fenced` failure of a lead whose run Orca now
+ * has on a live coordinator terminal other than the one it had when the attempt failed (its
+ * coordinator took the run back, by the session hook or `orca-flow resume`). Those entries are
+ * removed from `memory` so the lead is relinked at once; returns their keys.
+ */
+export function clearRetaken(memory: Map<string, RelinkMemory>, runs: { id: string; terminal: string | null }[], live: { has: (handle: string) => boolean }): string[] {
+  const cleared: string[] = []
+  for (const [key, m] of memory) {
+    if (m.inFlight || m.code !== 'consumer_fenced' || !m.runId) continue
+    const now = runs.find((r) => r.id === m.runId)?.terminal ?? null
+    if (now && live.has(now) && now !== m.runHandle) { memory.delete(key); cleared.push(key) }
+  }
+  return cleared
+}
+
+/** Pure: the relink memory worth keeping across a plugin restart: settled attempts (none in flight) younger than the longest wait. */
+export function keptRelinks(memory: Iterable<[string, RelinkMemory]>, now = Date.now()): Record<string, RelinkMemory> {
+  const out: Record<string, RelinkMemory> = {}
+  for (const [key, m] of memory) if (!m.inFlight && m.failures > 0 && now - m.at < relinkBackoffMs(Infinity)) out[key] = m
+  return out
+}
 
 /** The wait after `n` failed relinks in a row: 1, 5, 25 minutes, then 2 hours. */
 export const relinkBackoffMs = (n: number) => Math.min(2 * 3_600_000, 60_000 * 5 ** Math.max(0, n - 1))
@@ -822,13 +850,25 @@ export type UnlinkedLead = UnlinkedCandidate & { fact: DispatchFact; link: 'dead
 /**
  * Pure: the candidates whose current dispatch no longer links them (linkState), each with its
  * task's verdict (movedOn), its sender (senderFor), the relink decision and the words for its row.
- * A candidate whose dispatch or run's tasks are not read yet is left out until they are.
+ * A candidate whose dispatch or run's tasks are not read yet is left out until they are, unless its
+ * last relink failed: it keeps that reason meanwhile (no linked/Unlinked flip after a plugin restart).
  */
 export function classifyUnlinked(candidates: UnlinkedCandidate[], ctx: { facts: Map<string, DispatchFact | null>; tasks: Map<string, TaskFact[]>; live: Map<string, string>; runs: { id: string; terminal: string | null }[]; ledger: LeadLedger; coordinators: Pick<CoordinatorInfo, 'key' | 'sessions'>[]; memory: Map<string, RelinkMemory>; nameOf: (key: string) => string; now?: number }): UnlinkedLead[] {
   const out: UnlinkedLead[] = []
   for (const c of candidates) {
     const fact = ctx.facts.get(c.entry.dispatchId)
     const tasks = ctx.tasks.get(fact?.runId ?? c.entry.runId)
+    if ((!fact || !tasks) && c.agent.terminal) {
+      // Not read yet (the plugin just started): a lead whose last relink failed keeps that reason
+      // (the memory is kept across restarts) instead of looking linked until Orca is read.
+      const m = ctx.memory.get(c.key)
+      if (!m || m.inFlight || m.failures < 1) continue
+      const reason: UnlinkedReason = m.code === 'consumer_fenced' ? 'fenced' : 'failed'
+      const words = unlinkedWords(reason, { coordinator: ctx.nameOf(c.entry.coordinator), error: m.error })
+      const known: DispatchFact = { state: null, stage: null, status: null, assignee: null, taskId: c.entry.taskId, runId: m.runId ?? c.entry.runId, lastError: null }
+      out.push({ ...c, fact: known, link: 'dead', movedOn: null, sender: m.sender, decision: { relink: false, reason }, unlinked: { reason, ...words, dispatchId: c.entry.dispatchId } })
+      continue
+    }
     if (!fact || !tasks || !c.agent.terminal) continue
     const link = linkState(fact, c.agent.terminal, ctx.live)
     if (link !== 'dead' && link !== 'elsewhere') continue

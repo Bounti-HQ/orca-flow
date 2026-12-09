@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 import type { AgentInfo, CockpitStats, Coordinator, CoordinatorProvider, LinearData, LinearIssue, LinearWire, Look, Priority, RestoreOutcome, Snapshot, UpdateState, WakeOutcome, WorkspaceRow } from '../protocol.ts'
-import { goalsOn, asleep, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, removalFollowers, umbrellaMenuPlan, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
+import { goalsOn, asleep, clearHeldRestores, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, removalFollowers, umbrellaMenuPlan, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
 import { worktreeRowOf } from '../rank.ts'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators, type GoalView } from '../goals-view.ts'
@@ -150,8 +150,8 @@ function toggle(set: Set<string>, key: string): void {
 // The first snapshot can take a few seconds (Orca's CLI is slow on a busy machine).
 mainEl.innerHTML = crew('Loading workspaces…')
 setTimeout(draw, LINEAGE_WAIT_MS)
-orca.plugin.request('sidebar.list').then((s) => ((snap = s as Snapshot), settingsUpdateState(snap.update), applyFeatures(), draw())).catch((e: Error) => (mainEl.innerHTML = `<div class="empty">Could not load workspaces: ${e.message}</div>`))
-orca.plugin.on('sidebar.changed', (s) => ((snap = s as Snapshot), settingsUpdateState(snap.update), applyFeatures(), draw()))
+orca.plugin.request('sidebar.list').then((s) => ((snap = s as Snapshot), clearHeldRestores(ui.status, snap.lostLeads), settingsUpdateState(snap.update), applyFeatures(), draw())).catch((e: Error) => (mainEl.innerHTML = `<div class="empty">Could not load workspaces: ${e.message}</div>`))
+orca.plugin.on('sidebar.changed', (s) => ((snap = s as Snapshot), clearHeldRestores(ui.status, snap.lostLeads), settingsUpdateState(snap.update), applyFeatures(), draw()))
 
 // Settings → Features: Linear and Analytics (stored as tokenSpeed). While one is off its data is dropped and not asked
 // for; switching it on asks at once, so the section shows fresh data, not what it had before.
@@ -852,15 +852,19 @@ async function restoreLeads(ids: string[], allKey?: string): Promise<void> {
     result = { ok: false, error: (e as Error).message, outcomes: ids.map((id) => ({ dispatchId: id, ok: false, error: (e as Error).message })) }
   }
   const woken = new Set<string>()
+  // A lead refused because its coordinator lost the run gets Restore back once Orca has the run on a live coordinator terminal again (clearHeldRestores).
+  const held = new Set((snap?.lostLeads ?? []).filter((l) => l.runHeld).map((l) => l.dispatchId))
+  const fenced = result.outcomes.filter((o) => !o.ok && o.code === 'unbound' && !held.has(o.dispatchId)).map((o) => o.dispatchId)
   for (const o of result.outcomes) {
     const key = rowKey(o.dispatchId)
     if (o.ok) ui.status.set(key, o.warnings?.length ? { text: 'Restored', tone: 'warn', detail: o.warnings.join(' ') } : { text: 'Restored', tone: 'ok' })
-    else ui.status.set(key, failedStatus(o.error ?? 'Could not restore it', o.code === 'asleep' ? 'Open coordinator first' : o.code === 'capacity' ? 'No room' : o.code === 'unbound' ? 'Coordinator lost its run' : o.code === 'fresh' ? 'Started fresh' : "Couldn't restore"))
+    else ui.status.set(key, { ...failedStatus(o.error ?? 'Could not restore it', o.code === 'asleep' ? 'Open coordinator first' : o.code === 'capacity' ? 'No room' : o.code === 'unbound' ? 'Coordinator lost its run' : o.code === 'fresh' ? 'Started fresh' : "Couldn't restore"), ...(fenced.includes(o.dispatchId) ? { untilHeld: [o.dispatchId] } : {}) })
     if (o.code === 'asleep' && o.coordinator && o.coordinator !== 'you' && !woken.has(o.coordinator)) { woken.add(o.coordinator); void wake(o.coordinator) }
   }
   if (allKey) {
+    const others = result.outcomes.some((o) => !o.ok && !fenced.includes(o.dispatchId)) || (!result.ok && !result.outcomes.some((o) => !o.ok))
     if (result.ok) ui.status.delete(allKey)
-    else ui.status.set(allKey, failedStatus(result.error ?? 'Some leads did not come back', 'Not all restored'))
+    else ui.status.set(allKey, { ...failedStatus(result.error ?? 'Some leads did not come back', 'Not all restored'), ...(!others && fenced.length ? { untilHeld: fenced } : {}) })
   }
   draw()
 }

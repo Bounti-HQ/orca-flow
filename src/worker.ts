@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { costsOf, decide, DEFAULT_CONFIG, diskFreeOf, envSamples, FALLBACK, typicalEnv, updateEnvCosts, type Pressure } from './capacity.ts'
 import { closeSessions, loadCockpit, removeWorktree } from './cockpit.ts'
-import { assignCoordinators, coordinatorSession, COORDINATOR_HOME, deleteFolder, isCoordinatorHome, loadLineage, orcaRunner, readCoordinators, readLinearMemory, readOwners, rememberOwners, scaffoldCoordinator, validateName, updateCoordinatorSessions, writeLinearMemory, writeLook, writeOwners, writeCoordinatorSessions, type CoordinatorInfo, type Lineage } from './coordinators.ts'
+import { assignCoordinators, coordinatorSession, COORDINATOR_HOME, deleteFolder, isCoordinatorHome, loadLineage, orcaRunner, readCoordinators, readLinearMemory, readOwners, rememberOwners, scaffoldCoordinator, validateName, updateCoordinatorSessions, writeJsonFile, writeLinearMemory, writeLook, writeOwners, writeCoordinatorSessions, type CoordinatorInfo, type Lineage } from './coordinators.ts'
 import { applyGoalAction, assignNext, readGoals } from './goals.ts'
 import { readCompleted } from './completed-goals.ts'
 import { encodeLinear, linkedIssueOf, linkRows, loadLinear, pruneSent, sendIssue, teamsOf } from './linear.ts'
@@ -39,7 +39,7 @@ import { completeSelection, continueHandover, handoverPrompt, handoverStatus, re
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
 import { keepLeadsOpen, newKeepState } from './keep-leads-open.ts'
-import { classifyUnlinked, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, leadsOfWorktree, markDismissed, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runningLeads, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
+import { classifyUnlinked, clearRetaken, keptRelinks, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, leadsOfWorktree, markDismissed, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runningLeads, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
@@ -732,14 +732,23 @@ let lineage: Lineage = { dispatcherOf: new Map(), paneOf: new Map() }
 let splitEvidence: SplitEvidence | undefined
 let lineageAt = 0
 let lineageLoading = false
+/**
+ * When something changed Orca's records (a relink, a Restore, a resume): the next refresh reads the
+ * lineage again at once. The last lineage stays in use meanwhile, so rows keep their links and labels
+ * (resetting `lineageAt` would drop every unlinked mark until the read returns: a linked/Unlinked flicker).
+ */
+let lineageWanted = 0
+let lineageSeen = 0
+function reloadLineage(): void { lineageWanted++ }
 
 /** Agent panes that existed when the lineage last loaded: a new one may be a freshly started worker. */
 let lineagePanes = new Set<string>()
 
 function refreshLineage(orca: OrcaWorkerApi, onLoaded: () => void, panes: string[], roots: ReturnType<typeof splitRoots>): void {
   const unseen = panes.some((p) => !lineagePanes.has(p))
-  if (lineageLoading || Date.now() - lineageAt < (unseen ? 10_000 : 60_000)) return
+  if (lineageLoading || (lineageWanted === lineageSeen && Date.now() - lineageAt < (unseen ? 10_000 : 60_000))) return
   lineageLoading = true
+  const asked = lineageWanted
   const seen = new Set(panes)
   const run = orcaRunner(ORCA_BIN)
   Promise.all([loadLineage(run), readSplitEvidence(run, roots).catch(() => undefined)])
@@ -748,6 +757,10 @@ function refreshLineage(orca: OrcaWorkerApi, onLoaded: () => void, panes: string
       lineagePanes = seen
       lineage = next
       lineageAt = Date.now()
+      lineageSeen = asked
+      // A coordinator took its run back: its leads that failed with "run lost" relink now, not after the wait.
+      const retaken = clearRetaken(relinks, next.runs ?? [], next.paneOf)
+      if (retaken.length) { orca.log(`run taken back by its coordinator: relinking ${retaken.length} lead${retaken.length > 1 ? 's' : ''} now`); saveRelinks() }
       onLoaded()
     })
     .catch((e: Error) => {
@@ -854,7 +867,18 @@ export function lostLeadsOf(found: FoundLead[], ctx: Parameters<typeof placeAll>
  */
 const linkFacts = new Map<string, { fact: DispatchFact | null; at: number }>()
 const runTasks = new Map<string, { tasks: TaskFact[]; at: number }>()
-const relinks = new Map<string, RelinkMemory>()
+/** Kept in ~/.orca-flow/relinks.json, so a plugin restart keeps each row's reason and wait (keptRelinks). */
+const RELINKS_FILE = join(DATA_DIR, 'relinks.json')
+const relinks = loadRelinks()
+function loadRelinks(): Map<string, RelinkMemory> {
+  try {
+    const saved = JSON.parse(readFileSync(RELINKS_FILE, 'utf8')) as Record<string, RelinkMemory>
+    return new Map(Object.entries(keptRelinks(Object.entries(saved ?? {}))))
+  } catch { return new Map() }
+}
+function saveRelinks(): void {
+  try { writeJsonFile(RELINKS_FILE, keptRelinks(relinks)) } catch {}
+}
 /** The unlinked leads of the last scan, by pane: what Reattach acts on. */
 let lastUnlinked = new Map<string, UnlinkedLead>()
 let linkLoading = false
@@ -913,6 +937,12 @@ export function withUnlinked(rows: WorkspaceRow[], unlinked: UnlinkedLead[]): Wo
   }) } : r)
 }
 
+/** Pure: after a relink attempt, the dispatch's fact is read again (stale), but kept until then, so its row keeps its label. */
+export function markStale(facts: Map<string, { fact: DispatchFact | null; at: number }>, dispatchId: string): void {
+  const known = facts.get(dispatchId)
+  if (known) facts.set(dispatchId, { ...known, at: 0 })
+}
+
 /** Records a relink: the old dispatch continues as the new one, with the conversation's history; the lead's pane is its coordinator's. */
 function recordRelink(orca: OrcaWorkerApi, u: UnlinkedLead, restored: { dispatchId: string; taskId: string; terminal: string; delivery: string }): void {
   try {
@@ -935,7 +965,9 @@ function startRelink(orca: OrcaWorkerApi, u: UnlinkedLead, onLoaded: () => void)
   const prev = relinks.get(u.key)
   if (prev?.inFlight || !u.sender || !u.agent.terminal) return
   relinks.set(u.key, { failures: prev?.failures ?? 0, at: prev?.at ?? 0, sender: prev?.sender ?? null, code: prev?.code ?? '', error: prev?.error ?? '', inFlight: true })
-  const fail = (code: string, error: string) => relinks.set(u.key, { failures: (prev?.failures ?? 0) + 1, at: Date.now(), sender: u.sender, code, error })
+  const runId = u.fact.runId ?? u.entry.runId
+  const runHandle = lineage.runs?.find((r) => r.id === runId)?.terminal ?? null
+  const fail = (code: string, error: string) => relinks.set(u.key, { failures: (prev?.failures ?? 0) + 1, at: Date.now(), sender: u.sender, code, error, runId, runHandle })
   orca.log(`relinking lead ${u.entry.dispatchId} (${u.agent.title}) in ${u.agent.terminal} from ${u.sender}`)
   relinkLead(orcaRunner(ORCA_BIN), { dispatchId: u.entry.dispatchId, runId: u.fact.runId ?? u.entry.runId, taskId: u.fact.taskId ?? u.entry.taskId, coordinator: u.entry.coordinator, agentType: u.entry.agentType, terminal: u.agent.terminal }, u.sender)
     .then((o) => {
@@ -945,7 +977,15 @@ function startRelink(orca: OrcaWorkerApi, u: UnlinkedLead, onLoaded: () => void)
       else fail(o.code === 'unbound' ? 'consumer_fenced' : o.code ?? 'failed', o.error ?? 'Orca refused it')
     })
     .catch((e: Error) => fail('failed', e.message))
-    .finally(() => { lineageAt = 0; linkFacts.delete(u.entry.dispatchId); onLoaded() })
+    .finally(() => {
+      // Orca is read again, but the row keeps what it last knew until then: the fact is marked stale,
+      // not dropped (a dropped fact leaves the lead out of classifyUnlinked: it looked linked, then flipped back).
+      markStale(linkFacts, u.entry.dispatchId)
+      if (relinks.get(u.key)?.inFlight) relinks.delete(u.key)
+      saveRelinks()
+      reloadLineage()
+      onLoaded()
+    })
 }
 
 /**
@@ -1562,7 +1602,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       } catch (e) { orca.log(`recording restored lead ${l.dispatchId} failed: ${(e as Error).message}`) }
     }
     // Draw the restored leads under their coordinators now; Orca's own records follow.
-    lineageAt = 0
+    reloadLineage()
     lostAt = 0
     refreshSoon()
     const failed = outcomes.filter((o) => !o.ok)
@@ -1597,11 +1637,11 @@ export default function activate(orca: OrcaWorkerApi): void {
         try { writeLeads(markRestored(readLeads(), l!, o.restored.dispatchId)) } catch (e) { orca.log(`recording reattached lead ${l!.dispatchId} failed: ${(e as Error).message}`) }
       }
     }
-    lineageAt = 0
+    reloadLineage()
     lostAt = 0
     refreshSoon()
     if (!o.ok || !o.restored) {
-      if (u && o.code === 'unbound') relinks.set(u.key, { failures: (relinks.get(u.key)?.failures ?? 0) + 1, at: Date.now(), sender: plan.sender, code: 'consumer_fenced', error: o.error ?? '' })
+      if (u && o.code === 'unbound') { relinks.set(u.key, { failures: (relinks.get(u.key)?.failures ?? 0) + 1, at: Date.now(), sender: plan.sender, code: 'consumer_fenced', error: o.error ?? '', runId: target.runId, runHandle: lineage.runs?.find((r) => r.id === target.runId)?.terminal ?? null }); saveRelinks() }
       return { ok: false, error: o.error ?? 'Orca refused it.', ...(o.warnings?.length ? { warnings: o.warnings } : {}) }
     }
     const note = reattachNote({ title: u?.entry.title ?? l!.title, newTask: o.restored.taskId, oldTask: target.taskId, movedOn: moved! })
@@ -2163,7 +2203,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       writeLeads(linkLedger(readLeads(), entry.dispatchId, { dispatchId: o.restored.dispatchId, taskId: o.restored.taskId, paneKey: pane ?? '', orcaSession: a.orcaSession, title: entry.title, ...((entry.conversation ?? conversation) ? { conversation: (entry.conversation ?? conversation)! } : {}) }))
       writeOwners(ownRestored(readOwners(), entry.coordinator, [pane, a.orcaSession]))
     } catch (e) { orca.log(`recording resumed lead ${entry.dispatchId} failed: ${(e as Error).message}`) }
-    lineageAt = 0
+    reloadLineage()
     const shown = (await openChat({ workspaceId: row.id, terminal: o.restored.terminal })).opened
     if (o.warnings?.length) orca.log(`resumed lead ${entry.dispatchId} as ${o.restored.dispatchId}: ${o.warnings.join(' ')}`)
     if (!o.ok) return { mailed: true, outcome: { ok: false, error: o.error } }

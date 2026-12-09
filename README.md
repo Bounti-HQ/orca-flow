@@ -143,7 +143,7 @@ The installed copy sets up these files outside its own folder:
 | `~/.agents/skills/orca-flow` | The Codex USER skill link, shared across Orca Codex accounts. Account selection changes `CODEX_HOME`, not this user skill directory. |
 | `~/orca/coordinators/CLAUDE.md` | Instructions every coordinator inherits, copied once. From then on it is yours: coordinators keep your project notes in it, and updates never change it. |
 | `~/orca/coordinators/<name>/AGENTS.md` and `CLAUDE.md` | Missing local instructions are seeded for new and existing coordinator folders. Launch prompts also explicitly supply the coordinator role and skill path. |
-| `<Claude profile>/settings.json` | One Stop hook that checks a coordinator's or lead's last message against the [message format](#message-format), and one UserPromptSubmit hook that passes its quiet reminders to the agent; both do nothing until you opt in. One SessionStart hook gives a lead its role instructions back when its session resumes or compacts (see [How work flows](#how-work-flows)); it needs no opt-in and gives other agents nothing. One PreToolUse hook on the Agent tool denies a coordinator's or lead's native subagent so the work goes to an Orca worker; it is on by default ([Delegation](docs/model-routing.md#delegation)). One PostToolUse hook hands a busy agent the [Reload skills](docs/skill-reload.md) note; it starts `node` only while a reload request waits. The UserPromptSubmit and SessionStart hooks give that note too, with no opt-in, and only to the sessions a request names. All five run only in Orca's agent panes. Your other settings and hooks stay as they are. |
+| `<Claude profile>/settings.json` | One Stop hook that checks a coordinator's or lead's last message against the [message format](#message-format), and one UserPromptSubmit hook that passes its quiet reminders to the agent; both do nothing until you opt in. One SessionStart hook gives a lead its role instructions back when its session resumes or compacts (see [How work flows](#how-work-flows)), and lets a coordinator whose session resumes in a new terminal take back the run its closed terminal held (the same as `orca-flow resume`, within a few seconds, never during a handover); it needs no opt-in and gives other agents nothing. One PreToolUse hook on the Agent tool denies a coordinator's or lead's native subagent so the work goes to an Orca worker; it is on by default ([Delegation](docs/model-routing.md#delegation)). One PostToolUse hook hands a busy agent the [Reload skills](docs/skill-reload.md) note; it starts `node` only while a reload request waits. The UserPromptSubmit and SessionStart hooks give that note too, with no opt-in, and only to the sessions a request names. All five run only in Orca's agent panes. Your other settings and hooks stay as they are. |
 | `~/.codex/hooks.json` | Three hooks named *Orca Flow: Reload skills* (UserPromptSubmit, SessionStart, PostToolUse), next to anything you keep there. The file is created if missing. Orca copies them into each Orca-managed Codex account's `hooks.json` when it starts Codex there, so Codex sessions can take [Reload skills](docs/skill-reload.md#codex-approve-orca-flows-hooks-once). Codex runs them only after you approve them once (**Hooks need review** → **Trust all and continue**). Outside Orca's panes they do nothing. Orca Flow never writes Codex's trust state, `config.toml` or `auth.json`, and never writes the account homes Orca manages. |
 | `~/.gemini/config/hooks.json` | An `orca-flow-reload` definition (PreInvocation, PostToolUse on `run_command`) next to Orca's `orca-status`, so Antigravity sessions can take [Reload skills](docs/skill-reload.md#antigravity-cli-agy-documented-hooks-fixture-tested-only). It is added only when Orca has created the file, and a definition you turned off stays off. Fixture-tested, not live-tested. |
 
@@ -246,7 +246,7 @@ the sidebar without restoring it (remembered in `leads.json`, so it stays gone a
 the worktree dismisses its lost leads too). Nothing starts until you click,
 and a Restore first checks that every lead it starts fits in memory; when they do not, it says so and
 starts none. A lead whose coordinator is asleep opens that coordinator first (click again to restore);
-one whose coordinator no longer holds its run asks you to run `orca-flow resume` in that coordinator.
+one whose coordinator no longer holds its run asks you to run `orca-flow resume` in that coordinator (a coordinator Orca resumes after a restart takes its run back on its own), and offers Restore again as soon as it holds the run.
 If Orca cannot reopen the conversation it starts a fresh lead with a summary of the earlier work, and
 the row says so. Leads abandoned more than 3 days ago are not offered. Which coordinator and run
 each lead belongs to is recorded while it is live, in `~/.orca-flow/leads.json`. A lead that was
@@ -273,11 +273,13 @@ on its Asleep row), it has no dispatch and cannot reach its coordinator. The sid
 by its provider conversation and, once it is idle, relinks it: it mails the lead's old dispatch from
 its coordinator, and Orca binds a new dispatch to the terminal the lead runs in and types the new
 IDs into it. Until then its row says "Unlinked" and why: it relinks when idle, its coordinator is
-asleep (open it), its coordinator no longer holds its run (run `orca-flow resume` there), its task
+asleep (open it), its coordinator no longer holds its run (run `orca-flow resume` there; it relinks as soon as the run is back), its task
 moved on (Reattach, as above), or the last relink failed (with Orca's error; it tries again
 later, waiting longer each time). Resume on an Asleep lead row uses the same mail when its
 coordinator is open, so the lead comes back linked; otherwise it resumes without its link and says
-why.
+why. A lead whose task was done before Orca restarted and that comes back in the same pane is not
+unlinked: its row stays as it was, with Remove worktree. A row keeps its words while a relink is
+checked, so it never flips between linked and Unlinked.
 
 **PR number.** An open PR's number is colored by its CI checks: red when they failed, yellow while
 they run, green when they passed. A merged PR is purple; closed and draft PRs are grey.
@@ -304,7 +306,7 @@ Agents use the skill's script for what the panel knows:
 orca-flow queue              # what is waiting on you, ranked
 orca-flow capacity [--repo]  # does another agent or a new worktree fit in memory?
 orca-flow set / get          # a worktree's card: priority, goal, what it unblocks
-orca-flow resume             # a woken coordinator takes back the runs it was coordinating (also after a restart)
+orca-flow resume             # a woken coordinator takes back the runs it was coordinating (the session hook does this on resume)
 orca-flow bots [--repo]      # a project's Orca bots, with the command that hands each one work
 orca-flow role lead|clear    # record (or clear) that you made this Claude session a lead
 ```
