@@ -86,7 +86,10 @@ test("a run another conversation of this coordinator held is not taken by the ho
   assert.equal(ownedBySession('term_other', SESSION, coordinators), false)
   assert.equal(ownedBySession('term_other', '3fc6a655-de9e-4914-84d3-67f43f3a8e89', coordinators), true, "Orca's claude_<id> spelling matches the provider id")
   assert.equal(ownedBySession(OLD, SESSION, coordinators), true)
-  assert.equal(ownedBySession('term_unrecorded', SESSION, coordinators), true, 'a terminal no member recorded: the folder rule, as orca-flow resume')
+  assert.equal(ownedBySession('term_unrecorded', SESSION, coordinators), false, 'a terminal no member recorded, with no ledger record: not taken by the hook')
+  assert.equal(ownedBySession('term_unrecorded', SESSION, coordinators, { dir, runId: 'run_x', ledger: { c: { runId: 'run_x', coordinator: 'bounti' } } }), true, 'unless the lead ledger files its run under this coordinator')
+  assert.equal(ownedBySession('term_unrecorded', SESSION, coordinators, { dir, runId: 'run_x', ledger: { c: { runId: 'run_x', coordinator: 'errand' } } }), false)
+  assert.equal(ownedBySession(OLD, SESSION, coordinators, { dir: '/c/elsewhere' }), false, "a terminal recorded under another coordinator's folder")
   const hook = orcaState({ runs })
   assert.equal(takeBackRun({ orca: fakeOrca(hook), me: NEW, here: dir, coordinators, owned: (h) => ownedBySession(h, SESSION, coordinators) }).status, 'none')
   assert.ok(!hook.calls.some((c) => c.includes('run-use')))
@@ -114,6 +117,19 @@ test('the hook acts only for a resumed coordinator session in its folder, from a
   assert.equal(note, null, 'a folder that does not exist is not a coordinator')
   assert.deepEqual(s.calls, [])
   assert.equal(coordinatorDirOf(join(dir, '..', '..'), join(home, 'orca', 'coordinators')), null)
+})
+
+test("a lead or worker resumed in its coordinator's own folder never takes the coordinator's run", () => {
+  const { home, dir } = coordinatorHome()
+  const env = { ORCA_TERMINAL_HANDLE: NEW }
+  const transcript = (first) => { const p = join(home, `${Math.random()}.jsonl`); writeFileSync(p, JSON.stringify({ type: 'user', message: { role: 'user', content: first } }) + '\n'); return p }
+  for (const first of ['You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\nYour task ID is: task_1', 'Your role: lead. Own the restart fix.']) {
+    const s = orcaState()
+    assert.equal(coordinatorResume({ session_id: 'lead-session', cwd: dir, source: 'resume', transcript_path: transcript(first) }, { env, home, orca: fakeOrca(s) }), null, first.slice(0, 40))
+    assert.deepEqual(s.calls, [])
+  }
+  const s = orcaState()
+  assert.match(coordinatorResume({ session_id: SESSION, cwd: dir, source: 'resume', transcript_path: transcript('You are the bounti coordinator.') }, { env, home, orca: fakeOrca(s) }), /took back run/)
 })
 
 test('the hook never fails the session: an Orca error is one line that says to run orca-flow resume', () => {
@@ -170,6 +186,17 @@ test('end to end: Orca resumes the coordinator in a new pane, the hook takes bac
   assert.equal(orca.calls().filter((c) => c.startsWith('orchestration run-use')).length, 1)
 })
 
+test('the hook asks Orca nothing about terminals of other coordinators or unknown ones', () => {
+  const { dir } = coordinatorHome()
+  const coordinators = [{ dir, sessions: sessions() }, { dir: '/c/errand', sessions: { members: [{ id: 'e', orcaSession: 'errand-session', terminals: ['term_errand'] }] } }]
+  const runs = [{ id: 'run_errand', coordinator_handle: 'term_errand' }, { id: 'run_peer', coordinator_handle: 'peer:peerconv_1' }, { id: 'run_gone', coordinator_handle: 'term_unknown' }, { id: RUN, coordinator_handle: OLD, objective: 'bounti' }]
+  const s = orcaState({ runs })
+  const out = takeBackRun({ orca: fakeOrca(s), me: NEW, here: dir, coordinators, owned: (h, runId) => ownedBySession(h, SESSION, coordinators, { dir, runId, ledger: {} }) })
+  assert.equal(out.run.id, RUN)
+  assert.deepEqual(s.calls.filter((c) => c.startsWith('terminal show')), [], 'no terminal show at all: the member record says where OLD ran')
+  assert.deepEqual(s.calls.filter((c) => c.includes('worker-list')), [`orchestration worker-list --run ${RUN}`])
+})
+
 test('end to end: a slow Orca cannot hold the session: the hook gives up within its budget, exits 0 and changes nothing', () => {
   const { home, dir } = coordinatorHome()
   const orca = fakeBin(orcaState(), { sleep: 3000 })
@@ -188,4 +215,30 @@ test('end to end: during a pending handover the hook does nothing at all', () =>
   assert.equal(r.status, 0)
   assert.equal(r.out, null)
   assert.deepEqual(orca.calls(), [])
+})
+
+test('a tab closed while Orca runs: Orca unbinds the run, and the lead ledger names the terminal that coordinated it', () => {
+  // Live on Orca 1.4.291: closing the coordinator terminal (or its process dying) left run_1e954a75b625 with coordinator_handle null.
+  const { dir } = coordinatorHome()
+  const coordinators = [{ dir, sessions: sessions() }]
+  const ledger = {
+    ctx_a: { runId: 'run_closed', coordinatorHandle: 'term_1ac75815', seen: '2026-12-08' },
+    ctx_b: { runId: 'run_closed', coordinatorHandle: OLD, seen: '2026-12-09' },
+    ctx_c: { runId: 'run_theirs', coordinatorHandle: 'term_other', seen: '2026-12-09' }
+  }
+  const runs = [{ id: 'run_unbound', coordinator_handle: null }, { id: 'run_theirs', coordinator_handle: null, objective: 'theirs' }, { id: 'run_closed', coordinator_handle: null, objective: 'closed' }, { id: RUN, coordinator_handle: OLD, objective: 'bounti' }]
+  const s = orcaState({ runs })
+  s.workers.run_closed = [{ terminal: 'term_lead', terminalState: 'retained' }]
+  s.workers.run_theirs = [{ terminal: 'term_x', terminalState: 'retained' }]
+  const owned = (h) => ownedBySession(h, SESSION, coordinators)
+  const out = takeBackRun({ orca: fakeOrca(s), me: NEW, here: dir, coordinators, owned, ledger })
+  assert.equal(out.run.id, RUN, 'a run still bound to the dead terminal comes first')
+  assert.deepEqual(out.others.map((r) => r.id), ['run_closed'], "the unbound run of this conversation is next; another conversation's is not offered")
+  const unboundOnly = orcaState({ runs: runs.filter((r) => r.id !== RUN) })
+  unboundOnly.workers.run_closed = s.workers.run_closed
+  const taken = takeBackRun({ orca: fakeOrca(unboundOnly), me: NEW, here: dir, coordinators, owned, ledger })
+  assert.equal(taken.run.id, 'run_closed')
+  assert.ok(unboundOnly.calls.includes('orchestration run-use --id run_closed'))
+  const none = orcaState({ runs: runs.filter((r) => r.id !== RUN) })
+  assert.equal(takeBackRun({ orca: fakeOrca(none), me: NEW, here: dir, coordinators, owned, ledger: {} }).status, 'none', 'no ledger record: an unbound run is never guessed')
 })

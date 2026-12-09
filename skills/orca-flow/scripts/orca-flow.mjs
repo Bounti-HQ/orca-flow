@@ -390,7 +390,7 @@ export { dirOfHandle, lostWorkers, runsToResume }
 
 /** Takes back the runs this coordinator's earlier sessions coordinated (Orca only lets a terminal claim a run itself). */
 function resume() {
-  console.log(resumeText(takeBackRun({ orca, me: process.env.ORCA_TERMINAL_HANDLE, here: realpathSync(process.cwd()), coordinators: readCoordinators() })))
+  console.log(resumeText(takeBackRun({ orca, me: process.env.ORCA_TERMINAL_HANDLE, here: realpathSync(process.cwd()), coordinators: readCoordinators(), ledger: readJson(join(DIR, 'leads.json'), {}) })))
 }
 
 // ---------- summarizer ----------

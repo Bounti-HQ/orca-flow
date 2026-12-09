@@ -23,7 +23,7 @@
 // Environment for tests: HOME moves ~ (and ~/orca/coordinators), ORCA_FLOW_DIR moves ~/.orca-flow,
 // ORCA_CLI_BIN_DIR moves the orca command, ORCA_FLOW_RESUME_BUDGET_MS shortens the take-back's budget.
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { coordinatorDirOf, coordinatorRecords, HANDOVER_FILE, ownedBySession, resumeNote, takeBackRun } from './resume.mjs'
@@ -72,10 +72,20 @@ export function orcaWithin(deadline, env = process.env, now = Date.now) {
   }
 }
 
+/** Orca's dispatch preamble, or a lead's role line: a session started as someone's worker or lead. */
+const DISPATCHED = /You are a dispatched worker|Your task ID is:|your role: lead\b/i
+
+/** Pure but for reading its transcript and the role store: whether this session was dispatched (a worker or lead), not a coordinator. */
+export function dispatched(input, env = process.env, home = homedir()) {
+  if (recordedRole(flowDir(env, home), input?.session_id) === 'lead') return true
+  return DISPATCHED.test(firstPromptOf(input?.transcript_path) ?? '')
+}
+
 /**
  * A resumed coordinator session takes back its run (takeBackRun): only on source `resume`, in a
  * coordinator folder (~/orca/coordinators/<name>), from an Orca terminal, with no handover pending
- * there, and only a run whose closed terminal was this conversation's (ownedBySession). Returns the
+ * there, not a lead or worker that runs in that folder (dispatched), and only a run whose closed
+ * terminal was this conversation's (ownedBySession). Returns the
  * line for the coordinator, or null when this is not such a session.
  */
 export function coordinatorResume(input, { env = process.env, home = homedir(), orca } = {}) {
@@ -83,11 +93,16 @@ export function coordinatorResume(input, { env = process.env, home = homedir(), 
   const root = join(home, 'orca', 'coordinators')
   const dir = coordinatorDirOf(input.cwd || process.cwd(), root)
   if (!dir || !existsSync(join(dir, 'coordinator.json')) || existsSync(join(dir, HANDOVER_FILE))) return null
+  // A lead or worker can run in its coordinator's own folder: it is not the coordinator.
+  if (dispatched(input, env, home)) return null
   try {
     const coordinators = coordinatorRecords(root)
+    let ledger = {}
+    try { ledger = JSON.parse(readFileSync(join(flowDir(env, home), 'leads.json'), 'utf8')) } catch {}
     const out = takeBackRun({
+      ledger,
       orca: orca ?? orcaWithin(Date.now() + (Number(env.ORCA_FLOW_RESUME_BUDGET_MS) || RESUME_BUDGET_MS), env), me: env.ORCA_TERMINAL_HANDLE, here: dir, coordinators,
-      owned: (handle) => ownedBySession(handle, input.session_id, coordinators)
+      owned: (handle, runId) => ownedBySession(handle, input.session_id, coordinators, { dir, runId, ledger })
     })
     return resumeNote(out)
   } catch (e) {
