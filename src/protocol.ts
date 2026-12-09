@@ -348,6 +348,8 @@ export type LostLead = {
   cause?: 'restart' | 'stopped' | 'closed'
   /** Its task moved on (retried or settled by someone else): no Restore, only the user's Reattach. */
   movedOn?: { why: 'settled' | 'retried'; short: string; detail: string; newer?: string; status?: string }
+  /** When its worker was started (ms): with the machine's boot time, whether a reboot ended it. */
+  startedAt?: number
 }
 
 /**
@@ -356,7 +358,7 @@ export type LostLead = {
  * its agent; `reason` says why it is not relinked yet, `label` and `detail` say it in words.
  */
 export type Unlinked = {
-  reason: 'busy' | 'relinking' | 'asleep' | 'fenced' | 'moved_on' | 'elsewhere' | 'failed' | 'not_running'
+  reason: 'busy' | 'relinking' | 'asleep' | 'fenced' | 'orca_unverifiable' | 'moved_on' | 'elsewhere' | 'failed' | 'not_running'
   label: string
   detail: string
   /** The dead dispatch it last ran under. */
@@ -373,9 +375,10 @@ export type RestoreOutcome = {
    * Why not: `asleep` (its coordinator has no live session: open it first), `unbound` (its coordinator
    * no longer holds the lead's run), `workspace` (its workspace was removed), `fresh` (Orca could not
    * reopen its conversation and started a fresh lead with the restart note), `capacity` (no room),
+   * `unverifiable` (Orca cannot tell whether its old worker still runs and starts no second one),
    * `failed` (anything else). `error` says it in words.
    */
-  code?: 'asleep' | 'unbound' | 'workspace' | 'fresh' | 'capacity' | 'failed' | 'elsewhere'
+  code?: 'asleep' | 'unbound' | 'workspace' | 'fresh' | 'capacity' | 'failed' | 'elsewhere' | 'unverifiable'
   error?: string
   /** The coordinator to open for `asleep` and `unbound`. */
   coordinator?: string
@@ -383,6 +386,8 @@ export type RestoreOutcome = {
   restored?: { dispatchId: string; taskId: string; terminal: string; delivery: string }
   /** Done, with something left undone (keep-open, the old task's status). */
   warnings?: string[]
+  /** Done, but not as asked: the lead came back by plain resume without its coordinator link (`ok`, never a failure). */
+  note?: string
 }
 
 /**

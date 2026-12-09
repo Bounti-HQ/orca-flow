@@ -277,7 +277,14 @@ asleep (open it), its coordinator no longer holds its run (run `orca-flow resume
 moved on (Reattach, as above), or the last relink failed (with Orca's error; it tries again
 later, waiting longer each time). Resume on an Asleep lead row uses the same mail when its
 coordinator is open, so the lead comes back linked; otherwise it resumes without its link and says
-why. A lead whose task was done before Orca restarted and that comes back in the same pane is not
+why. After a computer restart Orca may refuse that mail (`worker_unverifiable`: the lead's old
+process is absent from its inventory, and Orca will not take absence for an exit). When the machine
+booted after the lead's dispatch started, Restore (and Resume on its Asleep row) then falls back to
+Orca's plain resume of the lead's own conversation in its worktree: it comes back under its
+coordinator at once, "Restored, not linked" (counted as restored by Restore all, not as a failure).
+Its row says "Unlinked · Orca can't relink yet": an Orca update fixes it, and the sidebar keeps
+retrying on the normal backoff, so it relinks by itself once Orca accepts it. Not after a restart of
+the machine, the refusal is shown as Orca said it. A lead whose task was done before Orca restarted and that comes back in the same pane is not
 unlinked: its row stays as it was, with Remove worktree. A row keeps its words while a relink is
 checked, so it never flips between linked and Unlinked.
 
