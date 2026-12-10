@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { coordinatorDirOf, ownedBySession, resumeNote, resumeText, takeBackRun } from '../skills/orca-flow/scripts/resume.mjs'
+import { coordinatorDirOf, handoverPending, ownedBySession, resumeNote, resumeText, takeBackRun } from '../skills/orca-flow/scripts/resume.mjs'
 import { coordinatorResume } from '../skills/orca-flow/scripts/session-start.mjs'
 
 const HOOK = fileURLToPath(new URL('../skills/orca-flow/scripts/session-start.mjs', import.meta.url))
@@ -141,7 +141,7 @@ test('the hook never fails the session: an Orca error is one line that says to r
 // ---------- the hook as Claude Code runs it ----------
 
 /** A fake `orca` command for the spawned hook: answers from a state file and logs each call. */
-function fakeBin(state, { sleep = 0 } = {}) {
+function fakeBin(state, { sleep = 0, me = NEW } = {}) {
   const bin = mkdtempSync(join(realpathSync(tmpdir()), 'fake-orca-'))
   const file = join(bin, 'state.json')
   writeFileSync(file, JSON.stringify(state))
@@ -154,7 +154,7 @@ fs.appendFileSync(${JSON.stringify(join(bin, 'calls.log'))}, args.join(' ') + '\
 if (${sleep}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${sleep})
 const ok = (result) => { console.log(JSON.stringify({ ok: true, result })); process.exit(0) }
 const [a, b] = args
-if (process.env.ORCA_TERMINAL_HANDLE !== ${JSON.stringify(NEW)}) { console.log(JSON.stringify({ ok: false, error: { message: 'wrong terminal' } })); process.exit(1) }
+if (process.env.ORCA_TERMINAL_HANDLE !== ${JSON.stringify(me)}) { console.log(JSON.stringify({ ok: false, error: { message: 'wrong terminal' } })); process.exit(1) }
 if (b === 'run-current') ok({ runId: s.held })
 if (a === 'terminal' && b === 'list') ok({ terminals: s.terminals })
 if (b === 'run-list') ok({ runs: s.runs })
@@ -241,4 +241,48 @@ test('a tab closed while Orca runs: Orca unbinds the run, and the lead ledger na
   assert.ok(unboundOnly.calls.includes('orchestration run-use --id run_closed'))
   const none = orcaState({ runs: runs.filter((r) => r.id !== RUN) })
   assert.equal(takeBackRun({ orca: fakeOrca(none), me: NEW, here: dir, coordinators, owned, ledger: {} }).status, 'none', 'no ledger record: an unbound run is never guessed')
+})
+
+// ---------- 2026-12-10 reboot: a finished handover's record stopped every take-back ----------
+// Both coordinator folders kept the record of their 2026-11-24 handover (phase complete, adopted
+// moved); the hook read any record as a handover under way and returned before asking Orca. So the
+// orca-flow coordinator, resumed by Orca in term_18b9bbbd at 09:37:18Z, never took back
+// run_c6f68aa34a71 (held by its dead term_63509aba), and bounti's run came back only when its
+// coordinator ran `orca-flow resume` by hand (09:33:03Z), as orca-flow's did on 12-09.
+
+test('handoverPending: only a record still under way counts; a finished one stays and does not', () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'handover-'))
+  assert.equal(handoverPending(dir), false, 'no record')
+  const write = (v) => writeFileSync(join(dir, '.orca-flow-handover.json'), typeof v === 'string' ? v : JSON.stringify(v))
+  write({ version: 1, phase: 'complete', adopted: 'moved' })
+  assert.equal(handoverPending(dir), false)
+  for (const phase of ['prepared', 'launching', 'delivered', 'adopting']) { write({ version: 1, phase }); assert.equal(handoverPending(dir), true, phase) }
+  write('{}'); assert.equal(handoverPending(dir), true, 'no phase: unclear, so under way')
+  write('{"version":1,"pha'); assert.equal(handoverPending(dir), true, 'unreadable: under way')
+  assert.equal(handoverPending(dir, () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }) }), true)
+})
+
+test('end to end, real records: the orca-flow coordinator resumed by Orca takes back run_c6f68aa34a71 despite its finished handover record', () => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'coord-resume-'))
+  const dir = join(home, 'orca', 'coordinators', 'orca-flow')
+  mkdirSync(dir, { recursive: true })
+  const ws = 'c769cefa-3aef-4db4-b5b7-64941038b3c9::' + dir
+  const me = 'term_18b9bbbd-9c25-406e-a4ae-e0fa959340aa', dead = 'term_63509aba-54aa-4bd0-adda-c9d6d70fa80d', run = 'run_c6f68aa34a71'
+  const member = { id: JSON.stringify([ws, 'session', '41542e22-d2ac-4c18-8530-4393f29ad333']), orcaSession: '41542e22-d2ac-4c18-8530-4393f29ad333', agentType: 'claude', resumeSessionId: 'baa28b3b-e718-4f88-b298-1d931f21fef1',
+    terminals: ['term_02c1e722-e907-4918-8905-6473a811ae9d', 'term_1806655a-a5e0-4461-89a7-e0cf0c4fc75f', dead, me] }
+  const codex = { id: JSON.stringify([ws, 'session', 'codex_7cd599c0_dc38_4039_b2f6_e4f0e1ff8a70']), orcaSession: 'codex_7cd599c0_dc38_4039_b2f6_e4f0e1ff8a70', agentType: 'codex', terminals: ['term_0d5978c8-c551-4181-a7b5-6649265ec58d', 'term_f69eeebc-efb3-4fda-89de-683b1534b023'] }
+  writeFileSync(join(dir, 'coordinator.json'), JSON.stringify({ name: 'orca-flow', repos: ['orca-flow'], sessions: { version: 1, current: member.id, members: [codex, member] } }))
+  writeFileSync(join(dir, '.orca-flow-handover.json'), JSON.stringify({ version: 1, source: codex.id, provider: 'claude', dir, phase: 'complete', runs: [{ id: run, coordinator_handle: 'term_f69eeebc-efb3-4fda-89de-683b1534b023' }], adopted: 'moved' }))
+  const orca = fakeBin({ held: null, calls: [], terminals: [{ handle: me }], runs: [{ id: run, coordinator_handle: dead, objective: 'Fix sidebar section padding and alignment' }, { id: 'run_a61882dbc9b2', coordinator_handle: 'term_0d5978c8-c551-4181-a7b5-6649265ec58d' }],
+    workers: { [run]: [{ dispatchId: 'ctx_lead', terminal: 'term_gone', state: 'abandoned', terminalState: 'retained' }] } }, { me })
+  const r = hook(home, orca.bin, { session_id: 'baa28b3b-e718-4f88-b298-1d931f21fef1', cwd: dir, hook_event_name: 'SessionStart', source: 'resume' }, { ORCA_TERMINAL_HANDLE: me })
+  assert.equal(r.status, 0)
+  assert.equal(orca.held(), run, 'run-current now names it: Restore no longer says the coordinator lost its run')
+  assert.deepEqual(orca.calls().filter((c) => c.startsWith('orchestration run-use')), [`orchestration run-use --id ${run}`])
+  assert.match(r.out.hookSpecificOutput.additionalContext, new RegExp(`took back run ${run}`))
+  // While a handover is under way in that folder, the same resume still does nothing.
+  writeFileSync(join(dir, '.orca-flow-handover.json'), JSON.stringify({ version: 1, dir, phase: 'adopting', runs: [] }))
+  const during = fakeBin({ held: null, calls: [], terminals: [{ handle: me }], runs: [{ id: run, coordinator_handle: dead }], workers: {} }, { me })
+  assert.equal(hook(home, during.bin, { session_id: 'baa28b3b-e718-4f88-b298-1d931f21fef1', cwd: dir, hook_event_name: 'SessionStart', source: 'resume' }, { ORCA_TERMINAL_HANDLE: me }).out, null)
+  assert.deepEqual(during.calls(), [])
 })

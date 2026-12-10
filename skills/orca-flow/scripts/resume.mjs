@@ -10,8 +10,19 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, join, relative, resolve, sep } from 'node:path'
 
-/** The handover record a coordinator folder holds while a handover is pending (src/handover.ts HANDOVER_FILE). */
+/** The handover record a coordinator folder holds (src/handover.ts HANDOVER_FILE): kept after the handover, with phase `complete`. */
 export const HANDOVER_FILE = '.orca-flow-handover.json'
+
+/**
+ * Whether a handover is still under way in coordinator folder `dir`: its record is there and not
+ * `complete` (src/handover.ts keeps a finished record, phase `complete`, until the next handover).
+ * A record that cannot be read counts as under way: nothing takes a run while it is unclear.
+ */
+export function handoverPending(dir, read = readFileSync) {
+  let text
+  try { text = read(join(dir, HANDOVER_FILE), 'utf8') } catch (e) { return e?.code !== 'ENOENT' }
+  try { return JSON.parse(text)?.phase !== 'complete' } catch { return true }
+}
 
 /**
  * Pure: of Orca's runs, the ones this coordinator should take back. A run is coordinated from a

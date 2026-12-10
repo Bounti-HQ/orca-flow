@@ -42,7 +42,7 @@ free memory and continues it later in a new terminal):
    says it could not check, run `orca-flow resume` yourself: it keeps your current binding or takes
    back one earlier run when this terminal is unbound. Read its mail with `orca orchestration
    check`. For an explicit handover or manual split, follow the assigned run instructions first
-   (the hook does nothing while a handover is pending).
+   (the hook does nothing while a handover is under way; a finished handover's record does not stop it).
    After Orca or the Mac restarted, Orca closes your leads and marks them abandoned; the run taken
    back still has them (the line says how many were closed). Do not restart or re-dispatch them:
    the sidebar relinks the ones that run again, and the user brings the others back on their own
