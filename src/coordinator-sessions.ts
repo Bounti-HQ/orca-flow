@@ -424,6 +424,7 @@ export function deliveryBlock(previous: LinearSent | undefined): string | null {
  */
 export type WakePlan =
   | { kind: 'open'; member: CoordinatorMember; workspaceId: string; terminal: string }
+  | { kind: 'held'; member: CoordinatorMember; workspaceId: string; terminal: string | null }
   | { kind: 'resume'; member: CoordinatorMember; adopt?: Launch }
   | { kind: 'fresh'; agent: string | null }
   | { kind: 'adopt'; agent: string | null }
@@ -433,7 +434,7 @@ export type WakePlan =
  * `launching`: a conversation this coordinator launched (or the Launch itself) is still unbound; it is
  * adopted, never launched again. A pending resume of the current member is bound, never resumed again.
  */
-export function wakePlan(c: Pick<Coordinator, 'sessions'>, rows: WorkspaceRow[], liveChoices: number, launching: boolean | Launch = false): WakePlan {
+export function wakePlan(c: Pick<Coordinator, 'sessions'>, rows: WorkspaceRow[], liveChoices: number, launching: boolean | Launch = false, held: { since: number | null; now: number } = { since: null, now: 0 }): WakePlan {
   const s = c.sessions
   const current = s?.members.find((m) => m.id === s.current)
   const panes = current ? memberRows(current, rows) : []
@@ -447,6 +448,11 @@ export function wakePlan(c: Pick<Coordinator, 'sessions'>, rows: WorkspaceRow[],
     if (panes.some((a) => a.live === true)) return { kind: 'choose', reason: live
       ? 'The main conversation is open. Orca has no terminal handle for it. Open it in its workspace.'
       : 'The main conversation is open in multiple panes. Open the pane you want in Orca.' }
+    // Orca still lists it in a tab of its own with no live terminal yet (the tabs it had before a
+    // restart, reopened later, or one Orca put to sleep): Orca reopens that tab itself, so a resume here
+    // would run the conversation twice. Its tab is shown; only once Orca has had HELD_WAIT_MS to reopen
+    // it does a click resume it.
+    if (panes.length && !(held.since !== null && held.now - held.since >= HELD_WAIT_MS)) return { kind: 'held', member: current, workspaceId: current.workspaceId, terminal: panes.find((a) => a.terminal)?.terminal ?? null }
     if (current.resumeSessionId && current.agentType) return { kind: 'resume', member: current }
     if (liveChoices > 0) return { kind: 'choose', reason: 'The main conversation is closed and cannot be resumed. Choose an open conversation or start a new one.' }
     return { kind: 'fresh', agent: current.agentType }
@@ -454,6 +460,24 @@ export function wakePlan(c: Pick<Coordinator, 'sessions'>, rows: WorkspaceRow[],
   if (s?.members.length) return { kind: 'choose', reason: 'No main conversation is selected among its previous ones. Choose one in Sessions or start a new conversation.' }
   if (liveChoices > 0) return { kind: 'choose', reason: 'Its open conversations are not associated yet. Choose one in Sessions or start a new conversation.' }
   return { kind: 'fresh', agent: null }
+}
+
+/** How long a conversation Orca keeps in a tab of its own is left to Orca to reopen before a click resumes it. */
+export const HELD_WAIT_MS = 60_000
+
+/** The words a coordinator click shows while Orca reopens the main conversation in its own tab. */
+export const HELD_NOTE = 'Orca still keeps the main conversation in a tab of its own (from before a restart, or asleep): it is shown, so Orca reopens it there. Nothing new was started; click again in a minute if it does not come back.'
+
+/**
+ * Pure: why `m` must not be resumed now, or null. Any live pane of its conversation means a resume
+ * would start a second copy of it; so does a tab Orca keeps and reopens itself, until Orca has had
+ * HELD_WAIT_MS to do so (`held`, as wakePlan reads it).
+ */
+export function openNow(m: CoordinatorMember, rows: WorkspaceRow[], held: { since: number | null; now: number } = { since: null, now: 0 }): string | null {
+  const panes = memberRows(m, rows)
+  if (panes.some((a) => a.live === true)) return panes.length > 1 ? 'It is already open in Orca, in more than one pane: open the pane you want instead.' : 'It is already open in Orca: open its pane instead.'
+  if (panes.length && !(held.since !== null && held.now - held.since >= HELD_WAIT_MS)) return 'Orca still keeps it in a tab of its own and reopens it there when that tab is shown: open that tab instead, or try again in a minute.'
+  return null
 }
 
 export type WakeIo = ResumeIo & {
@@ -470,6 +494,12 @@ export type WakeIo = ResumeIo & {
   fresh: (agent: string) => Promise<{ ok: boolean; error?: string; bound?: boolean }>
   /** Remembers a resume still running unbound (adopted by the next click), or forgets it (null). */
   pend?: (launch: Launch | null) => void
+  /** Shows the coordinator's workspace (Orca reopens its saved tabs there); false when it could not. */
+  openWorkspace?: (workspaceId: string) => Promise<boolean>
+  /** When this coordinator's held conversation was first left to Orca (null: never), and now. */
+  held?: { since: number | null; now: number }
+  /** Remembers that its conversation is left to Orca to reopen (`true`), or forgets it. */
+  hold?: (on: boolean) => void
 }
 
 /** Orca's panel bridge refuses a result holding an undefined property: an absent agent is an absent key. */
@@ -477,8 +507,14 @@ const agentOf = (agent: string | null | undefined): { agent?: string } => agent 
 
 /** Carries out a wake plan. Only a failed start or a failed open is a failure; a refused resume is a restore that failed. */
 export async function wakeCoordinator(c: Pick<Coordinator, 'sessions'>, rows: WorkspaceRow[], liveChoices: number, io: WakeIo, launching: boolean | Launch = false): Promise<WakeOutcome> {
-  const plan = wakePlan(c, rows, liveChoices, launching)
+  const plan = wakePlan(c, rows, liveChoices, launching, io.held)
+  if (plan.kind !== 'held') io.hold?.(false)
   if (plan.kind === 'open') return await io.open(plan.workspaceId, plan.terminal) ? { ok: true, kind: 'opened' } : { ok: false, kind: 'failed', retryable: true, error: 'The exact session could not be opened.' }
+  if (plan.kind === 'held') {
+    io.hold?.(true)
+    const shown = plan.terminal ? await io.open(plan.workspaceId, plan.terminal) : await (io.openWorkspace?.(plan.workspaceId) ?? Promise.resolve(false))
+    return { ok: true, kind: 'starting', error: HELD_NOTE, ...(shown ? {} : { workspaceId: plan.workspaceId }) }
+  }
   if (plan.kind === 'choose') return { ok: false, kind: 'choose', error: plan.reason, ...agentOf(c.sessions?.members.find((m) => m.id === c.sessions?.current)?.agentType) }
   if (plan.kind === 'fresh' || plan.kind === 'adopt') {
     let agent = plan.agent || 'claude'

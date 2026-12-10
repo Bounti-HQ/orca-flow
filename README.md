@@ -169,7 +169,11 @@ this does not claim identical enforcement between providers.
    itself and hands bigger ones to **workers** in its worktree, then goes back to being available.
 5. **Answer what is asked.** Anything waiting on you shows in **Up next** and gets a `?` badge.
 6. **Sleep what you are not using.** Right-click a coordinator or session and choose **Sleep** to
-   free its memory. Clicking a sleeping coordinator wakes it in the same conversation.
+   free its memory. Clicking a sleeping coordinator wakes it in the same conversation. It never
+   starts a second copy: when that conversation is already open it shows its pane (or, when it is
+   open in several, asks which), and after a restart, while Orca still keeps it in a tab of its own
+   that it has not reopened yet, the click shows that workspace so Orca reopens the tab itself. Only
+   if Orca has not brought it back a minute later does a click resume it.
 
 The coordinator menu also has a compact **Handover** row with target-provider logos. It offers
 available Claude/Codex alternatives, excluding the current provider; tooltips name each target. It reads the
@@ -278,7 +282,11 @@ moved on (Reattach, as above), or the last relink failed (with Orca's error; it 
 later, waiting longer each time). Resume on an Asleep lead row uses the same mail when its
 coordinator is open, so the lead comes back linked; otherwise it resumes without its link and says
 why. After a computer restart Orca may refuse that mail (`worker_unverifiable`: the lead's old
-process is absent from its inventory, and Orca will not take absence for an exit). When the machine
+process is absent from its inventory, and Orca will not take absence for an exit). Orca's CLI reports
+that refusal as `runtime_error` with Orca's words, so the sidebar reads it by its words as well as by
+its code. Every Restore outcome goes to the plugin log (`orca plugin logs bounti-hq.flow`): the lead,
+the result, and whether the restart fallback ran or which of its conditions failed; the first line
+of a run names the Orca Flow version and the folder it runs from. When the machine
 booted after the lead's dispatch started, Restore (and Resume on its Asleep row) then falls back to
 Orca's plain resume of the lead's own conversation in its worktree: it comes back under its
 coordinator at once, "Restored, not linked" (counted as restored by Restore all, not as a failure).

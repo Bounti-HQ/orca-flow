@@ -3,7 +3,7 @@
 // conversation runs in now: two rows, one Orca conversation. These fixtures mimic `orca worktree ps`
 // for the shapes seen on a real machine after a reboot.
 import { assert, test } from 'orca/testing'
-import { associateSession, chooseSession, conversationRows, memberAgent, memberFrom, memberRows, reconcileSessions, sessionChoices, wakeCoordinator, wakePlan, type WakeIo } from './coordinator-sessions.ts'
+import { associateSession, chooseSession, conversationRows, memberAgent, memberFrom, memberRows, reconcileSessions, sessionChoices, wakeCoordinator, wakePlan, HELD_WAIT_MS, type WakeIo } from './coordinator-sessions.ts'
 import { assignCoordinators, coordinatorSession } from './coordinators.ts'
 import { foldCoordinatorFolders, fromPs, type PsAgent } from './worker.ts'
 import { emptyUi, render } from './view.ts'
@@ -179,15 +179,35 @@ test('all panes dead after a reboot: Sleeping, one exact resume of that member, 
   assert.equal(visible.length, 0, 'neither dead pane becomes a duplicate row')
   assert.equal(JSON.stringify(reconcileSessions(sessions, rows)), JSON.stringify(sessions), 'nothing about the member changes')
   const c = coordinator(sessions)
-  assert.deepEqual(wakePlan(c, rows, 0), { kind: 'resume', member: sessions.members[0] })
+  // Orca still lists both panes: their tabs are saved, and Orca resumes them itself when they are shown.
+  assert.deepEqual(wakePlan(c, rows, 0), { kind: 'held', member: sessions.members[0], workspaceId: WS, terminal: null })
   const { io, calls } = wakeIo()
-  await wakeCoordinator(c, rows, 0, io)
+  const shown: string[] = []
+  let since: number | null = null
+  const held = { ...io, openWorkspace: async (ws: string) => { shown.push(ws); return true }, hold: (on: boolean) => { since = on ? (since ?? 1_000) : null } }
+  const first = await wakeCoordinator(c, rows, 0, { ...held, held: { since: null, now: 1_000 } })
+  assert.equal(first.ok, true)
+  assert.equal(first.kind, 'starting')
+  assert.deepEqual(shown, [WS], 'its workspace is shown, so Orca reopens the saved tab')
+  assert.equal(since, 1_000)
+  assert.equal(calls.resume, 0, 'no second copy while Orca can still reopen its own tab')
+  // A click within HELD_WAIT_MS still leaves it to Orca; after it, the click resumes that exact member once.
+  await wakeCoordinator(c, rows, 0, { ...held, held: { since: 1_000, now: 1_000 + HELD_WAIT_MS - 1 } })
+  assert.equal(calls.resume, 0)
+  assert.deepEqual(wakePlan(c, rows, 0, false, { since: 1_000, now: 1_000 + HELD_WAIT_MS }), { kind: 'resume', member: sessions.members[0] })
+  await wakeCoordinator(c, rows, 0, { ...held, held: { since: 1_000, now: 1_000 + HELD_WAIT_MS } })
   assert.equal(calls.resume, 1, 'resumes that exact member once')
+  assert.equal(since, null, 'no longer held')
   assert.equal(calls.fresh, 0)
   // Without a provider id, dead duplicate rows are a closed conversation, not an ambiguous one.
   const noId = member()
   delete noId.members[0].resumeSessionId
-  assert.deepEqual(wakePlan(coordinator(noId), rows, 0), { kind: 'fresh', agent: 'codex' })
+  assert.deepEqual(wakePlan(coordinator(noId), rows, 0, false, { since: 0, now: HELD_WAIT_MS }), { kind: 'fresh', agent: 'codex' })
+})
+
+test('no rows at all (its tabs were closed): a click resumes the member at once', () => {
+  const sessions = member()
+  assert.deepEqual(wakePlan(coordinator(sessions), rowsOf([], {}, 0), 0), { kind: 'resume', member: sessions.members[0] })
 })
 
 test('a dead member conversation never adopts another live conversation of the same provider', async () => {
@@ -199,7 +219,8 @@ test('a dead member conversation never adopts another live conversation of the s
   assert.equal(view.session, null)
   assert.deepEqual(visible.map((r) => r.agents[0].paneKey), ['other-tab:other-leaf'])
   const c = coordinator(sessions)
-  assert.equal(wakePlan(c, rows, 1).kind, 'resume')
+  assert.equal(wakePlan(c, rows, 1).kind, 'held', 'its own saved tabs, never the other live conversation')
+  assert.equal(wakePlan(c, rows, 1, false, { since: 0, now: HELD_WAIT_MS }).kind, 'resume')
   const next = reconcileSessions(sessions, rows)
   assert.ok(!next.members[0].terminals.includes('term-other'))
 })
