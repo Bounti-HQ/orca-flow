@@ -535,9 +535,31 @@ export function restoreFits(capacity: Capacity | null | undefined, n: number): {
   return { ok: true }
 }
 
+// Orca's runtime passes only allowlisted error codes through to its CLI; every other refusal reaches
+// it as `runtime_error`, its message and data intact. `worker_unverifiable` and `worker_workspace_gone`
+// are not on that list (Orca 1.4.291, src/main/runtime/rpc/responses/rpc-response.ts mapRuntimeError):
+// the CLI says `{ code: 'runtime_error', message: "Orca cannot tell whether Dispatch ctx_…'s worker
+// still runs (…)", data: { effectsApplied: false } }`. So a refusal is read by its code, by a code in
+// its data, or by Orca's own words, whichever names it.
+const REFUSAL_WORDS: [code: string, words: RegExp][] = [
+  ['worker_unverifiable', /cannot tell whether Dispatch \S+ worker still runs|\bis unverifiable\b/i],
+  ['worker_workspace_gone', /The workspace Dispatch \S+ worker ran in was removed/i],
+  ['consumer_fenced', /\bconsumer_fenced\b/]
+]
+
+/** Pure: the Orca code a failed CLI call stands for, read from its code, its data's code, or Orca's message. */
+export function orcaRefusal(e: { code?: unknown; data?: unknown; message?: unknown } | null | undefined): string | null {
+  const code = typeof e?.code === 'string' ? e.code : null
+  if (code && REFUSAL_WORDS.some(([c]) => c === code)) return code
+  const data = e?.data && typeof e.data === 'object' ? (e.data as { code?: unknown }).code : undefined
+  if (typeof data === 'string' && REFUSAL_WORDS.some(([c]) => c === data)) return data
+  const message = typeof e?.message === 'string' ? e.message : ''
+  return REFUSAL_WORDS.find(([, words]) => words.test(message))?.[0] ?? code
+}
+
 /** What a failed send said, as the user's next step. */
-function sendError(e: Error & { code?: string }, lead: Pick<LostLead, 'coordinator' | 'runId'>, coordinatorName: string): Pick<RestoreOutcome, 'code' | 'error' | 'coordinator'> {
-  switch (e.code) {
+function sendError(e: Error & { code?: string; data?: unknown }, lead: Pick<LostLead, 'coordinator' | 'runId'>, coordinatorName: string): Pick<RestoreOutcome, 'code' | 'error' | 'coordinator'> {
+  switch (orcaRefusal(e)) {
     case 'consumer_fenced':
       return { code: 'unbound', coordinator: lead.coordinator, error: `${coordinatorName} does not hold this lead's run (${lead.runId}) since the restart. In ${coordinatorName}, run \`orca-flow resume\` to take it back, then Restore again. Nothing was sent.` }
     case 'worker_workspace_gone':
@@ -658,6 +680,21 @@ export function refusedAfterReboot(outcome: Pick<RestoreOutcome, 'code'>, boot: 
 export type ResumedLead = { terminal: string; pane: string | null; orcaSession: string | null; conversation: Conversation; starting?: boolean }
 
 /**
+ * Pure: why the plain-resume fallback does not apply to a refused lead, in the words the log uses;
+ * null when it applies (Orca's unverifiable refusal, a reboot since the lead's worker started, its
+ * provider conversation known and of its own agent, and its Orca worktree known).
+ */
+export function resumeSkipped(lead: Pick<LostLead, 'agentType' | 'worktreeId' | 'startedAt' | 'lostAt'>, refused: Pick<RestoreOutcome, 'code'>, ctx: { boot: number | null; conversation: Conversation | null | undefined }): string | null {
+  if (refused.code !== 'unverifiable') return `not Orca's unverifiable refusal (code ${refused.code ?? 'none'})`
+  if (!ctx.boot) return 'boot time unknown'
+  if (!rebootedSince(ctx.boot, { startedAt: lead.startedAt, endedAt: lead.lostAt })) return `no reboot since its start/end (boot ${new Date(ctx.boot).toISOString()}, started ${lead.startedAt ? new Date(lead.startedAt).toISOString() : 'unknown'}, ended ${lead.lostAt ? new Date(lead.lostAt).toISOString() : 'unknown'})`
+  if (!ctx.conversation) return 'no conversation recorded in the ledger'
+  if (!lead.agentType || ctx.conversation.agent !== lead.agentType) return `agent mismatch (lead ${lead.agentType ?? 'unknown'}, conversation ${ctx.conversation.agent})`
+  if (!lead.worktreeId) return 'no worktreeId'
+  return null
+}
+
+/**
  * Restores a lead Orca refused (`refused`, from restoreLead) by plain resume when it is the reboot
  * case and its provider conversation is known (`conversation`: the ledger's). Returns the outcome the
  * sidebar shows: ok with the `note` (restored, without its link: never counted a failure), or the
@@ -666,9 +703,11 @@ export type ResumedLead = { terminal: string; pane: string | null; orcaSession: 
 export async function restoreByResume(lead: Pick<LostLead, 'agentType' | 'worktreeId' | 'dispatchId' | 'startedAt' | 'lostAt'>, refused: RestoreOutcome, ctx: {
   boot: number | null; conversation: Conversation | null | undefined; coordinatorName: string
   resume: (target: { workspaceId: string; agent: string; sessionId: string }) => Promise<Omit<ResumedLead, 'conversation'>>
-}): Promise<{ outcome: RestoreOutcome; resumed?: ResumedLead }> {
+}): Promise<{ outcome: RestoreOutcome; resumed?: ResumedLead; skipped?: string }> {
   const { conversation } = ctx
-  if (!refusedAfterReboot(refused, ctx.boot, { startedAt: lead.startedAt, endedAt: lead.lostAt }) || !conversation || !lead.agentType || conversation.agent !== lead.agentType || !lead.worktreeId) return { outcome: refused }
+  const skipped = resumeSkipped(lead, refused, ctx)
+  if (skipped) return { outcome: refused, skipped }
+  if (!conversation) return { outcome: refused, skipped: 'no conversation' }
   try {
     const got = await ctx.resume({ workspaceId: lead.worktreeId, agent: conversation.agent, sessionId: conversation.id })
     const note = resumedUnlinkedNote(ctx.coordinatorName)
@@ -854,13 +893,20 @@ export function relinkDecision(input: { running: boolean; idle: boolean; link: '
   if (input.link === 'elsewhere') return { relink: false, reason: 'elsewhere' }
   if (!input.sender) return { relink: false, reason: 'asleep' }
   if (m?.inFlight) return { relink: false, reason: 'relinking' }
-  if (m && m.failures > 0 && m.sender === input.sender && now - m.at < relinkBackoffMs(m.failures)) return { relink: false, reason: failureReason(m.code) }
+  if (m && m.failures > 0 && m.sender === input.sender && now - m.at < relinkBackoffMs(m.failures)) return { relink: false, reason: failureReason(m.code, m.error) }
   if (!input.idle) return { relink: false, reason: 'busy' }
   return { relink: true }
 }
 
-/** The reason a failed relink attempt (its memory's code) shows as: the run lost, Orca unable to read the old worker, or any other failure. */
-export const failureReason = (code: string): UnlinkedReason => code === 'consumer_fenced' ? 'fenced' : code === 'unverifiable' ? 'orca_unverifiable' : 'failed'
+/**
+ * The reason a failed relink attempt (its memory's code, and its error) shows as: the run lost, Orca
+ * unable to read the old worker, or any other failure. Memory saved before Orca's refusal was read by
+ * its words says `failed` with Orca's unverifiable message: that is the unverifiable refusal too.
+ */
+export const failureReason = (code: string, error?: string): UnlinkedReason => {
+  const read = code === 'failed' || code === 'runtime_error' ? orcaRefusal({ code, message: error }) : code
+  return read === 'consumer_fenced' ? 'fenced' : read === 'unverifiable' || read === 'worker_unverifiable' ? 'orca_unverifiable' : 'failed'
+}
 
 /** Pure: the row's words for an unlinked lead, short and on hover. */
 export function unlinkedWords(reason: UnlinkedReason, ctx: { coordinator: string; error?: string; movedOn?: MovedOn | null }): { label: string; detail: string } {
@@ -960,7 +1006,7 @@ export function classifyUnlinked(candidates: UnlinkedCandidate[], ctx: { facts: 
       // (the memory is kept across restarts) instead of looking linked until Orca is read.
       const m = ctx.memory.get(c.key)
       if (!m || m.inFlight || m.failures < 1) continue
-      const reason: UnlinkedReason = failureReason(m.code)
+      const reason: UnlinkedReason = failureReason(m.code, m.error)
       const words = unlinkedWords(reason, { coordinator: ctx.nameOf(c.entry.coordinator), error: m.error })
       const known: DispatchFact = { state: null, stage: null, status: null, assignee: null, taskId: c.entry.taskId, runId: m.runId ?? c.entry.runId, lastError: null }
       out.push({ ...c, fact: known, link: 'dead', movedOn: null, sender: m.sender, decision: { relink: false, reason }, unlinked: { reason, ...words, dispatchId: c.entry.dispatchId } })

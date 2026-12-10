@@ -21,7 +21,7 @@ import { assignCoordinators, coordinatorSession, COORDINATOR_HOME, deleteFolder,
 import { applyGoalAction, assignNext, readGoals } from './goals.ts'
 import { readCompleted } from './completed-goals.ts'
 import { encodeLinear, linkedIssueOf, linkRows, loadLinear, pruneSent, sendIssue, teamsOf } from './linear.ts'
-import { associateSession, chooseSession, conversationRows, currentRecipient, deliverCurrent, deliveryBlock, DeliveryUncertainError, exclusive, memberAgent, memberFrom, memberOf, memberRows, readMemberHistory, reconcileSessions, resumeExactMember, selectCurrent, sessionChoices, verifyConversation, wakeCoordinator, bindLaunched, launchedAgent, launchedTerminal, launchOnce, settlePending, terminalPane, resumeIdFor, withResumeId, conversationSaved, parseProcs, programRuns, providerMessage, askKey, resumeExact, ResumeRefusedError, ResumeRunningError, ResumeUnverifiedError, type Launch, type ListedAgent, type ResumeIo, type TerminalRecord } from './coordinator-sessions.ts'
+import { associateSession, chooseSession, openNow, conversationRows, currentRecipient, deliverCurrent, deliveryBlock, DeliveryUncertainError, exclusive, memberAgent, memberFrom, memberOf, memberRows, readMemberHistory, reconcileSessions, resumeExactMember, selectCurrent, sessionChoices, verifyConversation, wakeCoordinator, bindLaunched, launchedAgent, launchedTerminal, launchOnce, settlePending, terminalPane, resumeIdFor, withResumeId, conversationSaved, parseProcs, programRuns, providerMessage, askKey, resumeExact, ResumeRefusedError, ResumeRunningError, ResumeUnverifiedError, type Launch, type ListedAgent, type ResumeIo, type TerminalRecord } from './coordinator-sessions.ts'
 import { askingRows, asleep, CHAT_KEYS, chatTargets, FOLDED_KEY, finishedAgents, freeLooks, NO_RESUME_ID, showable, type ChatTarget } from './view.ts'
 import type { AgentInfo, AgentState, AgentSummary, Bot, Capacity, Coordinator, LinearData, LostLead, Priority, RestoreOutcome, SettingsState, Snapshot, WakeOutcome, WorkspaceRow, WorkstreamCard, CoordinatorSessions, AnalyticsView, AnalyticsWindow } from './protocol.ts'
 import { claimsAsk, leadAgent, leadInWorktree, nextTarget } from './rank.ts'
@@ -1328,12 +1328,27 @@ function updates(orca: OrcaWorkerApi, dir: string | null, changed: (state: Updat
   return api
 }
 
+/** The worker's first log line: its version and the folder it runs from (an installed copy's folder is its content hash). */
+export function startLogLine(dir: string | null, installed: boolean): string {
+  let version = 'unknown'
+  if (dir) try { version = JSON.parse(readFileSync(join(dir, 'orca-plugin.json'), 'utf8')).version ?? 'unknown' } catch {}
+  return `Orca Flow ${version} started from ${dir ?? 'an unknown folder'}${installed ? '' : ' (not an installed copy)'}`
+}
+
+/** One Restore outcome as a log line: the lead, ok or its code, and whether the reboot fallback ran (or which condition failed). */
+export function restoreLogLine(o: RestoreOutcome, fallback?: string): string {
+  const result = o.ok ? (o.note ? 'ok, unlinked' : o.restored ? `ok as ${o.restored.dispatchId}` : 'ok') : `refused (${o.code ?? 'failed'})`
+  return `restore ${o.dispatchId}: ${result}${fallback ? `; ${fallback}` : ''}${!o.ok && o.error ? `: ${o.error}` : ''}`
+}
+
 /** Things that keep the process alive; deactivate ends them so Orca (and tests) can stop it. */
 const disposers: (() => void)[] = []
 
 export default function activate(orca: OrcaWorkerApi): void {
   const dir = pluginDir(import.meta.url)
   const installed = installedKey(dir) !== null
+  // Which copy runs, so a report from the field says which code produced it.
+  orca.log(startLogLine(dir, installed))
   // Later checks only repair a missing or dangling link (say its worktree was removed).
   // The message-format Stop hook goes in with the first link, under the same rule; a hook the user
   // removed comes back only at the next start.
@@ -1616,14 +1631,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     const ready = found.filter((l) => l.sender && !l.movedOn)
     const fits = restoreFits(snap.capacity, ready.length)
     if (!fits.ok) return { ok: false, error: fits.error, outcomes: [...outcomes, ...ready.map((l) => ({ dispatchId: l.dispatchId, ok: false, code: 'capacity' as const, error: fits.error }))] }
+    // Why each lead's plain-resume fallback ran or not, for the log below.
+    const fallback = new Map<string, string>()
     for (const l of ready) {
       let outcome = await restoreLead(run, l, l.sender!, nameOfCoordinator(snap, l.coordinator))
       // Orca will not say a pre-reboot worker exited (worker_unverifiable): after a reboot, plain resume brings the conversation back, unlinked.
       if (outcome.code === 'unverifiable') {
+        const refusedCode = outcome.code
         const tried = await restoreByResume(l, outcome, { boot: machineBoot(), conversation: readLeads()[l.dispatchId]?.conversation, coordinatorName: nameOfCoordinator(snap, l.coordinator), resume: resumeLostLead })
         outcome = tried.outcome
+        fallback.set(l.dispatchId, tried.skipped ? `fallback skipped: ${tried.skipped}` : `fallback ran after ${refusedCode}: ${tried.resumed ? `resumed in ${tried.resumed.terminal}` : 'resume failed'}`)
         if (tried.resumed) recordResumedUnlinked(l, tried.resumed, outcome.note ?? '')
-      }
+      } else if (!outcome.ok) fallback.set(l.dispatchId, `fallback not tried (code ${outcome.code ?? 'none'})`)
       outcomes.push(outcome)
       if (outcome.note) { restoredHere.add(l.dispatchId); continue }
       if (!outcome.restored) continue
@@ -1636,6 +1655,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         writeOwners(ownRestored(readOwners(), l.coordinator, [pane, kept?.orcaSession]))
       } catch (e) { orca.log(`recording restored lead ${l.dispatchId} failed: ${(e as Error).message}`) }
     }
+    for (const o of outcomes) orca.log(restoreLogLine(o, fallback.get(o.dispatchId)))
     // Draw the restored leads under their coordinators now; Orca's own records follow.
     reloadLineage()
     lostAt = 0
@@ -2049,6 +2069,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     } catch (e) { refreshSoon(); return { ok: false, error: (e as Error).message } }
   }, busy))
 
+  /** When each coordinator's main conversation was first left to Orca to reopen in its own tab (wakePlan's `held`). */
+  const heldSince = new Map<string, number>()
   /** Opening is not delivery: a sleeping coordinator resumes its exact conversation or starts one (wakePlan). */
   const openCoordinator = (key: string, provider?: string): Promise<WakeOutcome> => exclusive(changing, key, async () => {
     try {
@@ -2073,7 +2095,10 @@ export default function activate(orca: OrcaWorkerApi): void {
           refreshSoon()
         },
         fresh: (agent) => freshSession(c, agent),
-        pend: (launch) => { if (launch) launches.set(key, launch); else if (launches.get(key)?.member) launches.delete(key) }
+        pend: (launch) => { if (launch) launches.set(key, launch); else if (launches.get(key)?.member) launches.delete(key) },
+        openWorkspace: async (workspaceId) => (await openChat({ workspaceId })).opened,
+        held: { since: heldSince.get(key) ?? null, now: Date.now() },
+        hold: (on) => { if (!on) heldSince.delete(key); else if (!heldSince.has(key)) { heldSince.set(key, Date.now()); orca.log(`coordinator ${key}: its main conversation is in a tab Orca reopens itself; showing it, not resuming it`) } }
       }, launches.get(key) ?? false)
     } catch (e) { return { ok: false, kind: 'failed', error: (e as Error).message } }
   }, busy)
@@ -2122,6 +2147,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
       } else if (action === 'current') sessions = selectCurrent(sessions, id ?? '')
       else if (action === 'resume') {
+        const member = sessions.members.find((m) => m.id === id)
+        const open = member ? openNow(member, allRows, { since: heldSince.get(key) ?? null, now: Date.now() }) : null
+        if (open) {
+          if (!heldSince.has(key) && !/already open/.test(open)) heldSince.set(key, Date.now())
+          throw new Error(`Not resumed: ${open} Nothing was started.`)
+        }
         try { sessions = await resumeExactMember(sessions, id ?? '', resumeIo) }
         catch (e) { if (e instanceof ResumeRunningError) launches.set(key, e.launch); throw e }
       }
@@ -2233,6 +2264,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!route.mail) return { mailed: false, note: route.note }
     const o = await relinkLead(run, { dispatchId: entry.dispatchId, runId: fact?.runId ?? entry.runId, taskId: fact?.taskId ?? entry.taskId, coordinator: entry.coordinator, agentType: entry.agentType, terminal: null }, sender!, coordinatorName)
     // Orca cannot tell a pre-reboot worker exited: after a reboot, Orca's plain resume below brings it back, unlinked.
+    if (!o.restored) orca.log(restoreLogLine(o, refusedAfterReboot(o, machineBoot(), { startedAt: fact?.startedAt, endedAt: fact?.endedAt }) ? 'resume of its Asleep row: plain resume follows' : 'resume of its Asleep row: no plain resume (not the reboot refusal)'))
     if (!o.restored && refusedAfterReboot(o, machineBoot(), { startedAt: fact?.startedAt, endedAt: fact?.endedAt })) return { mailed: false, note: resumedUnlinkedNote(coordinatorName) }
     if (!o.restored) return { mailed: true, outcome: { ok: false, error: o.error ?? 'Orca did not reopen it. Nothing else was started.' } }
     try {
