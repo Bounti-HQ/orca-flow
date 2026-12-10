@@ -15,8 +15,9 @@
 // with the same function as `orca-flow resume` (resume.mjs), and is told which in one line. Not on
 // `startup`: a new conversation in a coordinator folder is a handover target or a manual split,
 // which get their run named and claim it themselves, or a fresh coordinator whose first turn runs
-// `orca-flow resume` (roles/coordinator.md). Never while a handover is pending in that folder (its
-// target runs run-use itself and must not resume). Bounded: every Orca call shares RESUME_BUDGET_MS,
+// `orca-flow resume` (roles/coordinator.md). Never while a handover is under way in that folder (its
+// target runs run-use itself and must not resume); a finished one's record (phase complete) stays and
+// does not count. Bounded: every Orca call shares RESUME_BUDGET_MS,
 // inside the hook's 10 s timeout; on any error or timeout no run changes hands and the note says to
 // run `orca-flow resume` by hand.
 //
@@ -26,7 +27,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { coordinatorDirOf, coordinatorRecords, HANDOVER_FILE, ownedBySession, resumeNote, takeBackRun } from './resume.mjs'
+import { coordinatorDirOf, coordinatorRecords, handoverPending, ownedBySession, resumeNote, takeBackRun } from './resume.mjs'
 import { flowDir, recordedRole } from './roles.mjs'
 import { firstPromptOf, hookRole, skillOf } from './stop-check.mjs'
 import { reloadNote } from './reload-check.mjs'
@@ -92,7 +93,8 @@ export function coordinatorResume(input, { env = process.env, home = homedir(), 
   if (input?.source !== 'resume' || !env.ORCA_TERMINAL_HANDLE) return null
   const root = join(home, 'orca', 'coordinators')
   const dir = coordinatorDirOf(input.cwd || process.cwd(), root)
-  if (!dir || !existsSync(join(dir, 'coordinator.json')) || existsSync(join(dir, HANDOVER_FILE))) return null
+  // A finished handover's record stays (phase complete): only one still under way stops the take-back.
+  if (!dir || !existsSync(join(dir, 'coordinator.json')) || handoverPending(dir)) return null
   // A lead or worker can run in its coordinator's own folder: it is not the coordinator.
   if (dispatched(input, env, home)) return null
   try {
