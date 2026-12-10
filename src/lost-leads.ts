@@ -141,6 +141,22 @@ export function sameConversation(entry: ConversationProbe, probe: ConversationPr
 const uniq = (ids: string[]) => [...new Set(ids)]
 
 /**
+ * Pure: the ledger entry whose lead runs the conversation `probe` names, by its provider conversation
+ * or its Orca session only (a pane alone is not enough: a coordinator's tab may sit in a leaf a lead
+ * once used). Null: not a recorded lead.
+ */
+export function recordedLead(probe: { conversation?: Conversation | null; orcaSession?: string | null }, ledger: LeadLedger): LeadRecord | null {
+  if (!probe.conversation && !probe.orcaSession) return null
+  return Object.values(ledger).find((e) => e && (
+    (probe.conversation && e.conversation ? e.conversation.agent === probe.conversation.agent && e.conversation.id === probe.conversation.id : false) ||
+    (!!probe.orcaSession && e.orcaSession === probe.orcaSession))) ?? null
+}
+
+/** Pure: the recorded lead a coordinator member's conversation is, by its provider resume id or Orca session; null when it is none. */
+export const leadOfMember = (m: { agentType?: string | null; resumeSessionId?: string | null; orcaSession?: string | null }, ledger: LeadLedger): LeadRecord | null =>
+  recordedLead({ conversation: m.agentType && m.resumeSessionId ? { agent: m.agentType, id: m.resumeSessionId } : null, orcaSession: m.orcaSession }, ledger)
+
+/**
  * Pure: the ledger after dispatch `from` continued as `to.dispatchId` (Restore, Relink, or a
  * follow-up seen live): `from` gets restoredAs, every entry of the conversation gets the longer
  * history in `links`, and with more than a dispatch id `to` is recorded as its own entry.

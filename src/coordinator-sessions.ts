@@ -72,6 +72,7 @@ export function reconcileSessions(s: CoordinatorSessions, rows: WorkspaceRow[]):
 
 export function associateSession(s: CoordinatorSessions, row: WorkspaceRow, a: AgentInfo): CoordinatorSessions {
   if (a.dispatch !== null || a.parentPane) throw new Error('This agent has dispatch or parent provenance. Associate an independent coordinator session instead.')
+  if (a.lead || a.unlinked) throw new Error('This conversation is a lead (it runs without its coordinator link): it is never the coordinator\'s own session.')
   if (!a.paneKey || !a.orcaSession) throw new Error('Orca has not exposed a stable conversation identity for this session yet. Association is unavailable until it does.')
   const member = memberFrom(row, a)
   // Any row of an existing member's conversation (a stale pane included) is that member, never a second one with the same id.
@@ -82,6 +83,18 @@ export function associateSession(s: CoordinatorSessions, row: WorkspaceRow, a: A
 /** The member a row of `row` belongs to: whichever of its conversation's rows it is. */
 export const memberOf = (s: CoordinatorSessions, row: WorkspaceRow, a: AgentInfo): CoordinatorMember | undefined =>
   s.members.find((m) => memberRows(m, [row]).includes(a))
+
+/**
+ * Pure: the sessions without the members `isLead` says are a lead's conversation (one picked or
+ * adopted before leads were told apart). A dropped current leaves no current: the person picks the
+ * main conversation again; no replacement is elected.
+ */
+export function withoutLeads(s: CoordinatorSessions, isLead: (m: CoordinatorMember) => boolean): { sessions: CoordinatorSessions; dropped: CoordinatorMember[] } {
+  const dropped = s.members.filter(isLead)
+  if (!dropped.length) return { sessions: s, dropped }
+  const members = s.members.filter((m) => !dropped.includes(m))
+  return { sessions: { ...s, members, current: s.current && members.some((m) => m.id === s.current) ? s.current : null }, dropped }
+}
 
 export function selectCurrent(s: CoordinatorSessions, id: string): CoordinatorSessions {
   if (!s.members.some((m) => m.id === id)) throw new Error('This session is not associated with the coordinator.')
@@ -100,7 +113,8 @@ export function sessionChoices(c: Coordinator, rows: WorkspaceRow[]): SessionCho
   const seen = new Set<string>()
   return candidates.flatMap(({ workspaceId, a }) => {
     const key = sessionKey(workspaceId, a.orcaSession, a.paneKey)
-    if (seen.has(key) || !a.orcaSession || !a.terminal || a.live !== true || a.parentPane || a.dispatch !== null) return []
+    // A lead back without its dispatch (plain resume after a restart) is still a lead, never a main conversation.
+    if (seen.has(key) || !a.orcaSession || !a.terminal || a.live !== true || a.parentPane || a.dispatch !== null || a.lead || a.unlinked) return []
     seen.add(key)
     return [{ workspaceId, paneKey: a.paneKey, orcaSession: a.orcaSession, agentType: a.agentType, title: a.title, current: current?.workspaceId === workspaceId && current.orcaSession === a.orcaSession && current.agentType === a.agentType, agent: a }]
   })
@@ -220,7 +234,7 @@ export async function deliverCurrent(c: Coordinator, rows: WorkspaceRow[], messa
  * what the provider printed. `running`: its program still runs but no conversation is bound yet.
  */
 export type ResumeBinding =
-  | { status: 'bound'; workspaceId: string; agent: AgentInfo; resumeSessionId?: string }
+  | { status: 'bound'; workspaceId: string; agent: AgentInfo; resumeSessionId?: string; /** The bound row's folder, to tell one workspace by either of its ids. */ workspacePath?: string }
   | { status: 'exited'; detail: string | null; terminal?: string }
   | { status: 'running'; terminal: string }
 
@@ -256,7 +270,25 @@ export class ResumeRunningError extends Error {
 }
 
 /** A resume bound to an agent that is not this member's (another provider or workspace in that pane). */
-export class ResumeUnverifiedError extends Error {}
+export class ResumeUnverifiedError extends Error {
+  /** The terminal the resume launched, when known. */
+  readonly terminal?: string
+  constructor(message: string, terminal?: string) {
+    super(message)
+    if (terminal) this.terminal = terminal
+  }
+}
+
+/**
+ * Pure: whether the row a resume bound to is the workspace it was asked for. Orca names one worktree
+ * two ways: a resume takes Orca's `<repoId>::<path>` (a lead's worktreeId), while the sidebar's row of
+ * a worktree with an identity is `identity:wt2:…` (fromPs); the folder they name is the same.
+ */
+export function sameWorkspace(asked: string, bound: { workspaceId: string; workspacePath?: string }): boolean {
+  if (asked === bound.workspaceId) return true
+  const path = asked.includes('::') ? asked.slice(asked.indexOf('::') + 2) : null
+  return !!path && !!bound.workspacePath && path.replace(/\/+$/, '') === bound.workspacePath.replace(/\/+$/, '')
+}
 
 /** Provider text that says the conversation does not exist (Claude: "No conversation found with session ID: …"). */
 export function conversationMissing(text: string | null | undefined): boolean {
@@ -385,9 +417,13 @@ export async function resumeExact(target: { workspaceId: string; agent: string; 
     const said = b.detail ? `${name} said: “${b.detail}”` : `${name} exited before the conversation resumed.`
     throw new ResumeRefusedError(`${said}${reused}${missing ? ' That conversation cannot be resumed; start a new one.' : ''}`, missing, b.terminal)
   }
-  if (b.status === 'running') throw new ResumeRunningError({ workspaceId, terminalId, agent, ...(member ? { member } : {}), sessionId })
-  if (b.workspaceId !== workspaceId || b.agent.agentType !== agent || !b.agent.terminal || !b.agent.orcaSession) throw new ResumeUnverifiedError(`The resumed terminal now runs ${b.agent.agentType ?? 'another agent'} in another conversation, not ${member ? `this member's ${name} one` : `the ${name} conversation it resumed`}. No fallback was selected; inspect it before retrying.`)
-  if (agent === 'antigravity' && (!b.agent.live || b.resumeSessionId !== sessionId)) throw new ResumeUnverifiedError('Orca could not confirm the original Antigravity conversation in the resumed terminal. Check its sign-in and conversation before selecting it.')
+  const starting = () => new ResumeRunningError({ workspaceId, terminalId, agent, ...(member ? { member } : {}), sessionId })
+  if (b.status === 'running') throw starting()
+  // Only a binding that positively shows another workspace or another agent is a failure.
+  if (!sameWorkspace(workspaceId, b) || (b.agent.agentType && b.agent.agentType !== agent)) throw new ResumeUnverifiedError(`The resumed terminal now runs ${b.agent.agentType ?? 'another agent'} in another conversation, not ${member ? `this member's ${name} one` : `the ${name} conversation it resumed`}. No fallback was selected; inspect it before retrying.`, b.agent.terminal ?? terminalId)
+  // Read before Orca listed it whole (no agent, terminal or conversation yet): still starting, in its own terminal.
+  if (!b.agent.agentType || !b.agent.terminal || !b.agent.orcaSession) throw starting()
+  if (agent === 'antigravity' && (!b.agent.live || b.resumeSessionId !== sessionId)) throw new ResumeUnverifiedError('Orca could not confirm the original Antigravity conversation in the resumed terminal. Check its sign-in and conversation before selecting it.', b.agent.terminal)
   return b
 }
 

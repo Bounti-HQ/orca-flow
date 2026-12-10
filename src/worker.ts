@@ -21,9 +21,9 @@ import { assignCoordinators, coordinatorSession, COORDINATOR_HOME, deleteFolder,
 import { applyGoalAction, assignNext, readGoals } from './goals.ts'
 import { readCompleted } from './completed-goals.ts'
 import { encodeLinear, linkedIssueOf, linkRows, loadLinear, pruneSent, sendIssue, teamsOf } from './linear.ts'
-import { associateSession, chooseSession, openNow, conversationRows, currentRecipient, deliverCurrent, deliveryBlock, DeliveryUncertainError, exclusive, memberAgent, memberFrom, memberOf, memberRows, readMemberHistory, reconcileSessions, resumeExactMember, selectCurrent, sessionChoices, verifyConversation, wakeCoordinator, bindLaunched, launchedAgent, launchedTerminal, launchOnce, settlePending, terminalPane, resumeIdFor, withResumeId, conversationSaved, parseProcs, programRuns, providerMessage, askKey, resumeExact, ResumeRefusedError, ResumeRunningError, ResumeUnverifiedError, type Launch, type ListedAgent, type ResumeIo, type TerminalRecord } from './coordinator-sessions.ts'
+import { associateSession, chooseSession, openNow, withoutLeads, conversationRows, currentRecipient, deliverCurrent, deliveryBlock, DeliveryUncertainError, exclusive, memberAgent, memberFrom, memberOf, memberRows, readMemberHistory, reconcileSessions, resumeExactMember, selectCurrent, sessionChoices, verifyConversation, wakeCoordinator, bindLaunched, launchedAgent, launchedTerminal, launchOnce, settlePending, terminalPane, resumeIdFor, withResumeId, conversationSaved, parseProcs, programRuns, providerMessage, askKey, resumeExact, ResumeRefusedError, ResumeRunningError, ResumeUnverifiedError, type Launch, type ListedAgent, type ResumeIo, type TerminalRecord } from './coordinator-sessions.ts'
 import { askingRows, asleep, CHAT_KEYS, chatTargets, FOLDED_KEY, finishedAgents, freeLooks, NO_RESUME_ID, showable, type ChatTarget } from './view.ts'
-import type { AgentInfo, AgentState, AgentSummary, Bot, Capacity, Coordinator, LinearData, LostLead, Priority, RestoreOutcome, SettingsState, Snapshot, WakeOutcome, WorkspaceRow, WorkstreamCard, CoordinatorSessions, AnalyticsView, AnalyticsWindow } from './protocol.ts'
+import type { AgentInfo, AgentState, AgentSummary, Bot, Capacity, Coordinator, CoordinatorMember, LinearData, LostLead, Priority, RestoreOutcome, SettingsState, Snapshot, WakeOutcome, WorkspaceRow, WorkstreamCard, CoordinatorSessions, AnalyticsView, AnalyticsWindow } from './protocol.ts'
 import { claimsAsk, leadAgent, leadInWorktree, nextTarget } from './rank.ts'
 import { createWriter } from './writer.ts'
 import { configFile, configuredWriters, readSettings, writeSettings } from './config.ts'
@@ -39,7 +39,7 @@ import { completeSelection, continueHandover, handoverPrompt, handoverStatus, re
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
 import { keepLeadsOpen, newKeepState } from './keep-leads-open.ts'
-import { classifyUnlinked, clearRetaken, conversationKey, keptRelinks, markResumedUnlinked, parseBoottime, refusedAfterReboot, restoreByResume, resumedUnlinkedNote, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, leadsOfWorktree, markDismissed, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runningLeads, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
+import { classifyUnlinked, clearRetaken, leadOfMember, recordedLead, conversationKey, keptRelinks, markResumedUnlinked, parseBoottime, refusedAfterReboot, restoreByResume, resumedUnlinkedNote, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, leadsOfWorktree, markDismissed, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runningLeads, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
@@ -1051,6 +1051,61 @@ export function umbrellaRows(rows: WorkspaceRow[], dispatchIdOf: Map<string, str
   return withUmbrellas(rows, store, dispatchIdOf, ledger)
 }
 
+/**
+ * Orca's plain resume of a lost lead's own conversation in its worktree (no dispatch, so no coordinator
+ * link), as Restore's fallback runs it: the terminal it runs in, with its pane and Orca session once
+ * Orca lists it whole; `starting` (its terminal shown) when it was read before that. Only a resume Orca
+ * positively shows in another workspace or agent, or one the provider refused, throws.
+ */
+export async function resumeLostLeadWith(target: { workspaceId: string; agent: string; sessionId: string }, io: ResumeIo): Promise<{ terminal: string; pane: string | null; orcaSession: string | null; starting?: boolean }> {
+  try {
+    const b = await resumeExact(target, io)
+    return { terminal: b.agent.terminal!, pane: b.agent.paneKey ?? null, orcaSession: b.agent.orcaSession ?? null }
+  } catch (e) {
+    // Still starting: it is shown and runs; its pane is recorded once it is listed (the ledger follows its conversation).
+    if (e instanceof ResumeRunningError) return { terminal: e.launch.terminalId, pane: null, orcaSession: null, starting: true }
+    throw e
+  }
+}
+
+/**
+ * Pure: rows whose agents run a conversation the leads ledger records (recordedLead) carry `lead`,
+ * the ledger's dispatch for it: a lead back without its dispatch is told apart from a coordinator's
+ * own session, so it is never offered, adopted or made the main conversation.
+ */
+export function markRecordedLeads(rows: WorkspaceRow[], ledger: LeadLedger, conversationOf: (a: AgentInfo) => Conversation | null = () => null): WorkspaceRow[] {
+  return rows.map((r) => {
+    let changed = false
+    const agents = r.agents.map((a) => {
+      const e = recordedLead({ conversation: conversationOf(a), orcaSession: a.orcaSession }, ledger)
+      if (!e || a.lead === e.dispatchId) return a
+      changed = true
+      return { ...a, lead: e.dispatchId }
+    })
+    return changed ? { ...r, agents } : r
+  })
+}
+
+/**
+ * Takes out of each coordinator's sessions any member whose conversation is a recorded lead's
+ * (leadOfMember), on disk and in what is returned, so the coordinator never opens a lead as its main
+ * conversation. A dropped current leaves none: the coordinator says so, and the person picks again.
+ */
+export function healLeadMembers(coordinators: CoordinatorInfo[], ledger: LeadLedger, log: (line: string) => void = () => {}): CoordinatorInfo[] {
+  return coordinators.map((c) => {
+    if (!c.sessions) return c
+    const isLead = (m: CoordinatorMember) => !!leadOfMember(m, ledger)
+    const { sessions, dropped } = withoutLeads(c.sessions, isLead)
+    if (!dropped.length) return c
+    const wasCurrent = dropped.some((m) => m.id === c.sessions!.current)
+    let saved: CoordinatorSessions | undefined = sessions
+    try { saved = updateCoordinatorSessions(c.dir, (disk) => disk && withoutLeads(disk, isLead).sessions) ?? sessions }
+    catch (e) { log(`${c.key}: taking lead conversations out of its sessions failed: ${(e as Error).message}`) }
+    for (const m of dropped) log(`${c.key}: ${m.title ?? m.id} is lead ${leadOfMember(m, ledger)!.dispatchId}'s conversation, not the coordinator's: taken out of its sessions${m.id === c.sessions.current ? ' (it was the main conversation)' : ''}`)
+    return { ...c, sessions: saved, ...(wasCurrent ? { sessionNotice: `${dropped.map((m) => m.title ?? 'A lead').join(', ')} is a lead's conversation, so it is no longer the main conversation. Pick the main conversation in Sessions.` } : {}) }
+  })
+}
+
 export async function snapshot(
   orca: OrcaWorkerApi,
   ps: () => Promise<PsWorktree[]> = runPs,
@@ -1058,7 +1113,7 @@ export async function snapshot(
   /** Settings → Features → Bots. Off: `orca bot list` is not read and the snapshot carries no bots. */
   botsOn = true
 ): Promise<Snapshot> {
-  const onDisk = readCoordinators()
+  const onDisk = healLeadMembers(readCoordinators(), readLeads(), (line) => orca.log(line))
   const coordinators: Coordinator[] = onDisk.map(({ key, name, repos, look, linearTeams, bots, sessions, sessionNotice, dir }) => ({ key, name, repos, look, linearTeams, bots, sessions, sessionNotice, handover: handoverStatus(dir), members: sessions?.members.map((m) => ({ ...m, agent: null })), workspaceId: null as string | null, session: null as AgentInfo | null, active: false }))
   try {
     refreshMemory(allRows, onLineage)
@@ -1099,7 +1154,7 @@ export async function snapshot(
     })
     for (const u of unlinked) if (u.decision.relink) startRelink(orca, u, onLineage)
     lastUnlinked = new Map(unlinked.map((u) => [u.agent.paneKey, u]))
-    const marked = withUnlinked(modeled, unlinked)
+    const marked = markRecordedLeads(withUnlinked(modeled, unlinked), ledgerNow, conversationOf)
     // Remember who each agent works for, so it keeps its coordinator if resumed in a new terminal.
     const remembered = rememberOwners(marked, owners)
     if (remembered) try { writeOwners(remembered) } catch (e) { orca.log(`saving owners failed: ${(e as Error).message}`) }
@@ -1120,8 +1175,8 @@ export async function snapshot(
       let migrated: CoordinatorSessions | undefined
       if (!saved && lineageAt > 0 && folder.length === 1) {
         const a = sessionIn(folder[0])
-        // Record once from established unambiguous membership, never elect a replacement.
-        if (a?.orcaSession && a.terminal && a.live && lineagePanes.has(a.paneKey)) {
+        // Record once from established unambiguous membership, never elect a replacement (and never a lead).
+        if (a?.orcaSession && a.terminal && a.live && !a.lead && !a.unlinked && lineagePanes.has(a.paneKey)) {
           const member = memberFrom(folder[0], a)
           saved = migrated = { version: 1, current: member.id, members: [member] }
         }
@@ -1596,16 +1651,7 @@ export default function activate(orca: OrcaWorkerApi): void {
    * remembered as its coordinator's at once, and the lineage and lost leads are read again.
    */
   /** Orca's plain resume of a lost lead's own conversation in its worktree (no dispatch, so no coordinator link). */
-  const resumeLostLead = async (target: { workspaceId: string; agent: string; sessionId: string }) => {
-    try {
-      const b = await resumeExact(target, resumeIo)
-      return { terminal: b.agent.terminal!, pane: b.agent.paneKey ?? null, orcaSession: b.agent.orcaSession ?? null }
-    } catch (e) {
-      // Still starting: it is shown and runs; nothing more to record yet.
-      if (e instanceof ResumeRunningError) return { terminal: e.launch.terminalId, pane: null, orcaSession: null, starting: true }
-      throw e
-    }
-  }
+  const resumeLostLead = (target: { workspaceId: string; agent: string; sessionId: string }) => resumeLostLeadWith(target, resumeIo)
   /** Writes down a lead that came back unlinked: its ledger entry names its new pane, its coordinator owns it, and its relink waits as the refusal says. */
   const recordResumedUnlinked = (l: LostLead, resumed: Parameters<typeof markResumedUnlinked>[2] & { terminal: string }, note: string): void => {
     try {
@@ -1963,7 +2009,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (t && row && a?.orcaSession) {
           // Read the provider id again from this exact terminal: a resume may fork a new one.
           const id = await resumeIdOf(row.id, [terminalId, t.handle, t.ptyId], a.agentType)
-          return { status: 'bound', workspaceId: row.id, agent: { ...a, terminal: t.handle }, ...(id ? { resumeSessionId: id } : {}) }
+          return { status: 'bound', workspaceId: row.id, ...(row.path ? { workspacePath: row.path } : {}), agent: { ...a, terminal: t.handle }, ...(id ? { resumeSessionId: id } : {}) }
         }
         const late = Date.now() > deadline
         if (!t) {
@@ -2127,6 +2173,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (action === 'select') {
         const row = allRows.find((r) => r.id === workspaceId && r.path === c.dir)
         if (!row || !paneKey || !orcaSession) throw new Error('That conversation is no longer available. Choose another session.')
+        const picked = row.agents.find((a) => a.paneKey === paneKey)
+        const lead = picked?.lead ?? recordedLead({ orcaSession }, readLeads())?.dispatchId
+        if (lead || picked?.unlinked) throw new Error(`That conversation is a lead's${lead ? ` (${lead})` : ''}, not a coordinator session: it cannot be the main conversation.`)
         const verified = await loadLineage(run, Date.now(), true)
         if (verified.dispatchOf?.has(paneKey) || verified.dispatcherOf.has(paneKey)) throw new Error('That conversation belongs to a task and cannot be the main session.')
         sessions = chooseSession(sessions, row, { workspaceId: row.id, paneKey, orcaSession, agentType: agent ?? null })
