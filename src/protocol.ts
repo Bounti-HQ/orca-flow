@@ -90,6 +90,11 @@ export type AgentInfo = {
   summary: AgentSummary | null
   /** Set on a lead running without its coordinator link (src/lost-leads.ts relink): why, in words. */
   unlinked?: Unlinked
+  /**
+   * The leads ledger's dispatch for the conversation this agent runs (by provider conversation or Orca
+   * session): a lead, wherever it runs and with or without a dispatch. Never a coordinator's session.
+   */
+  lead?: string
 }
 
 export type WorkspaceRow = {

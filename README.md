@@ -290,6 +290,9 @@ of a run names the Orca Flow version and the folder it runs from. When the machi
 booted after the lead's dispatch started, Restore (and Resume on its Asleep row) then falls back to
 Orca's plain resume of the lead's own conversation in its worktree: it comes back under its
 coordinator at once, "Restored, not linked" (counted as restored by Restore all, not as a failure).
+A lead back this way has no dispatch, yet it stays a lead: it is never offered in its coordinator's
+Sessions, adopted, or made its main conversation (one made so earlier is taken out of its sessions,
+and the coordinator asks for its main conversation again).
 Its row says "Unlinked · Orca can't relink yet": an Orca update fixes it, and the sidebar keeps
 retrying on the normal backoff, so it relinks by itself once Orca accepts it. Not after a restart of
 the machine, the refusal is shown as Orca said it. A lead whose task was done before Orca restarted and that comes back in the same pane is not
