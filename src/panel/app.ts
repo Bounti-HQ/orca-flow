@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 import type { AgentInfo, CockpitStats, Coordinator, CoordinatorProvider, LinearData, LinearIssue, LinearWire, Look, Priority, RestoreOutcome, Snapshot, UpdateState, WakeOutcome, WorkspaceRow } from '../protocol.ts'
-import { goalsOn, asleep, clearHeldRestores, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, removalFollowers, umbrellaMenuPlan, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
+import { goalsOn, asleep, clearHeldRestores, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, removalFollowers, removeConfirmText, umbrellaMenuPlan, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
 import { worktreeRowOf } from '../rank.ts'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators, type GoalView } from '../goals-view.ts'
@@ -969,9 +969,8 @@ function showUmbrellaPicker(a: AgentInfo): void {
  * removes anyway on yes.
  */
 async function removeWorktree(row: WorkspaceRow, target: string): Promise<void> {
-  // A worktree can hold several chats; say they all go with it.
-  const chats = row.agents.length > 1 ? `Removes ${row.name} and its ${row.agents.length} chats. Their sessions end` : 'Its sessions end'
-  if (!(await confirmAction('remove-worktree', `Remove ${row.name}?`, `${chats} and the checkout is deleted.${row.branch ? ' The branch is kept.' : ''}`, 'Remove'))) return
+  const text = removeConfirmText(row)
+  if (!(await confirmAction('remove-worktree', text.title, text.body, 'Remove'))) return
   // The leads that ran in this worktree lose their live rows when its sessions close, and come back as
   // lost rows: the row clicked may be gone, so they show what it shows (Removing…, then why it failed).
   let leads: string[] = []

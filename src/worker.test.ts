@@ -1199,6 +1199,16 @@ test('a working agent stops removal, force or not, before any command runs', asy
   assert.deepEqual(calls, [])
 })
 
+test('an agent that only runs background work (monitoring) does not stop removal', async () => {
+  const { removeWorktree } = await import('./cockpit.ts')
+  const path = await scratchCheckout(false)
+  const [row] = main.fromPs([{ identity: { key: 'w' }, displayName: 'w', repo: 'shop', path, branch: 'refs/heads/me/w', agents: [{ paneKey: 't:1', state: 'done' }, { paneKey: 't:2', state: 'working', workingMode: 'monitoring' }] }])
+  assert.equal(row.agents[1].workingMode, 'monitoring')
+  const { calls, run } = removalRun(['t:1', 't:2'])
+  assert.deepEqual(await removeWorktree(run, row, true), { removed: true })
+  assert.deepEqual(calls, ['terminal list', 'terminal close term-t:1', 'terminal close term-t:2', 'worktree rm --force'], 'its sessions are closed, which ends the job, then the worktree goes')
+})
+
 test('removal checks the linked PR and current commit even when the local branch has another name', async () => {
   const { checkRemovable } = await import('./cockpit.ts')
   const [row] = main.fromPs([{ identity: { key: 'feature' }, repo: 'shop', path: '/w/feature', branch: 'local-feature',

@@ -300,6 +300,21 @@ export function reattachMenuHead(a: AgentInfo): { reattach: true } | { cantReatt
 export const unlinkedMark = (u: NonNullable<AgentInfo['unlinked']>) =>
   `<span class="rstatus unlinked${u.reason === 'busy' || u.reason === 'relinking' ? '' : ' warn'}" data-tip="${esc(u.detail)}" data-tone="warn">${esc(u.label)}</span>`
 
+/**
+ * The confirm before Remove worktree. An agent whose turn is done but whose background shell or
+ * Monitor still runs (Orca's monitoring mode) does not hide Remove (canRemove, src/rank.ts), so the
+ * text says removing stops that job, named by the title its row shows.
+ */
+export function removeConfirmText(row: WorkspaceRow): { title: string; body: string } {
+  const background = row.agents.filter((a) => a.state === 'working' && a.workingMode === 'monitoring')
+  const warn = background.length === 0 ? '' : background.length === 1
+    ? `${nameOf(background[0], row)} still runs a background job here. Removing stops it. `
+    : `${background.length} chats still run background jobs here. Removing stops them. `
+  // A worktree can hold several chats; say they all go with it.
+  const chats = row.agents.length > 1 ? `Removes ${row.name} and its ${row.agents.length} chats. Their sessions end` : 'Its sessions end'
+  return { title: `Remove ${row.name}?`, body: `${warn}${chats} and the checkout is deleted.${row.branch ? ' The branch is kept.' : ''}` }
+}
+
 /** What a lost lead's menu offers on its worktree, read from the worktree's workspace row. */
 export type LostWorkspaceMenu = { id: string; priority: WorkspaceRow['priority']; pr: { number: number; url: string } | null; canRemove: boolean }
 

@@ -937,7 +937,8 @@ test('a lead whose PR merged shows remove and finishes, even if it never reporte
   assert.equal(inline(rows([lead], { main: true })), false, 'never the main checkout')
   assert.equal(inline(rows([{ ...lead, state: 'working' }])), false, 'not while the lead itself works')
   const chat = agent('p-c', 'Alert watch', 'working', { workingMode: 'monitoring' })
-  assert.equal(inline(rows([{ ...lead, dispatch: 'settled' }, chat])), false, 'not while another chat in the worktree works, monitoring included')
+  assert.equal(inline(rows([{ ...lead, dispatch: 'settled' }, chat])), true, 'another chat that only runs background work does not hide it; the confirm names the job')
+  assert.equal(inline(rows([{ ...lead, dispatch: 'settled' }, { ...chat, workingMode: null }])), false, 'not while another chat in the worktree is mid-turn')
   assert.equal(inline(rows([{ ...lead, dispatch: 'settled' }], { pr: null })), true, 'the settled path still works without a PR')
   assert.equal(inline(rows([{ ...lead, dispatch: 'settled' }], { pr: pr('open') })), true, 'and with any PR')
 })
@@ -1205,8 +1206,31 @@ test('Remove worktree is offered only while no agent in the worktree is mid-turn
   const done = agent('p-a', 'Collaborator main push access', 'done')
   for (const state of ['done', 'waiting', 'blocked'] as const)
     assert.equal(canRemove(row('w', 'web-app', [done, agent('p-b', 'Other', state)])), true, `${state}: offered`)
-  assert.equal(canRemove(row('w', 'web-app', [done, agent('p-b', 'Alert watch', 'working', { workingMode: 'monitoring' })])), false, 'a monitoring chat in the same worktree hides it')
+  assert.equal(canRemove(row('w', 'web-app', [done, agent('p-b', 'Alert watch', 'working', { workingMode: 'monitoring' })])), true, 'a monitoring chat (background work only) in the same worktree does not hide it')
+  assert.equal(canRemove(row('w', 'web-app', [agent('p-b', 'Alert watch', 'working', { workingMode: 'monitoring' })])), true, 'a worktree whose only agent is monitoring: offered')
+  assert.equal(canRemove(row('w', 'web-app', [done, agent('p-b', 'Fix', 'working')])), false, 'a chat mid-turn hides it')
+  assert.equal(canRemove(row('w', 'web-app', [agent('p-b', 'Alert watch', 'working', { workingMode: 'monitoring' }), agent('p-c', 'Fix', 'working')])), false, 'monitoring beside one mid-turn: still hidden')
   assert.equal(canRemove(row('w', 'web-app', [done], { main: true })), false, 'never the main checkout')
+})
+
+test('the remove confirm names background jobs that removing stops', async () => {
+  const { removeConfirmText } = await import('./view.ts')
+  const watch = (key: string, title: string) => agent(key, title, 'working', { workingMode: 'monitoring' })
+  const done = agent('p-a', 'Collaborator main push access', 'done')
+  const tail = 'Its sessions end and the checkout is deleted. The branch is kept.'
+  assert.deepEqual(removeConfirmText(row('w', 'web-app', [done])), { title: 'Remove w?', body: tail }, 'none: unchanged')
+  assert.equal(removeConfirmText(row('w', 'web-app', [agent('p-b', 'Fix', 'working')])).body, tail, 'mid-turn is not a background job (and removal is refused anyway)')
+  assert.equal(
+    removeConfirmText(row('w', 'web-app', [watch('p-b', 'Alert watch')])).body,
+    `Alert watch still runs a background job here. Removing stops it. ${tail}`, 'one')
+  assert.equal(
+    removeConfirmText(row('w', 'web-app', [done, watch('p-b', 'Alert watch')])).body,
+    'Alert watch still runs a background job here. Removing stops it. Removes w and its 2 chats. Their sessions end and the checkout is deleted. The branch is kept.', 'one among several chats')
+  assert.equal(
+    removeConfirmText(row('w', 'web-app', [watch('p-b', 'Alert watch'), watch('p-c', 'CI watch')], { branch: null })).body,
+    '2 chats still run background jobs here. Removing stops them. Removes w and its 2 chats. Their sessions end and the checkout is deleted.', 'two, no branch')
+  assert.equal(
+    removeConfirmText(row('w', 'web-app', [watch('p-b', 'claude')], { name: 'side' })).body.split(' still runs')[0], 'side', 'an untitled chat shows its worktree name, as its row does')
 })
 
 // ---------- the Linear section ----------
