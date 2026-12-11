@@ -107,7 +107,7 @@ test('resumeSkipped names the condition that failed', () => {
   const real = REAL[0]
   const lead = leadOf(real)
   const refused = { code: 'unverifiable' as const }
-  assert.match(resumeSkipped(lead, { code: 'failed' }, { boot: BOOT, conversation: real.conversation })!, /not Orca's unverifiable refusal \(code failed\)/)
+  assert.match(resumeSkipped(lead, { code: 'failed' }, { boot: BOOT, conversation: real.conversation })!, /not Orca's unverifiable or not-restartable refusal \(code failed\)/)
   assert.equal(resumeSkipped(lead, refused, { boot: null, conversation: real.conversation }), 'boot time unknown')
   assert.match(resumeSkipped({ ...lead, startedAt: BOOT + 1000, lostAt: BOOT + 2000 }, refused, { boot: BOOT, conversation: real.conversation })!, /^no reboot since its start\/end/)
   assert.equal(resumeSkipped(lead, refused, { boot: BOOT, conversation: null }), 'no conversation recorded in the ledger')

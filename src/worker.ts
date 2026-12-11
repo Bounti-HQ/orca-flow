@@ -39,7 +39,7 @@ import { completeSelection, continueHandover, handoverPrompt, handoverStatus, re
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
 import { keepLeadsOpen, newKeepState } from './keep-leads-open.ts'
-import { classifyUnlinked, clearRetaken, leadOfMember, recordedLead, conversationKey, keptRelinks, markResumedUnlinked, parseBoottime, refusedAfterReboot, restoreByResume, resumedUnlinkedNote, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, leadsOfWorktree, markDismissed, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runningLeads, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
+import { classifyUnlinked, clearRetaken, leadOfMember, recordedLead, conversationKey, keptRelinks, markResumedUnlinked, parseBoottime, plainResumeApplies, restoreByResume, resumedUnlinkedNote, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, leadsOfWorktree, markDismissed, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runningLeads, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
@@ -1653,12 +1653,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** Orca's plain resume of a lost lead's own conversation in its worktree (no dispatch, so no coordinator link). */
   const resumeLostLead = (target: { workspaceId: string; agent: string; sessionId: string }) => resumeLostLeadWith(target, resumeIo)
   /** Writes down a lead that came back unlinked: its ledger entry names its new pane, its coordinator owns it, and its relink waits as the refusal says. */
-  const recordResumedUnlinked = (l: LostLead, resumed: Parameters<typeof markResumedUnlinked>[2] & { terminal: string }, note: string): void => {
+  const recordResumedUnlinked = (l: LostLead, resumed: Parameters<typeof markResumedUnlinked>[2] & { terminal: string }, note: string, code: RestoreOutcome['code']): void => {
     try {
       writeLeads(markResumedUnlinked(readLeads(), l, resumed))
       writeOwners(ownRestored(readOwners(), l.coordinator, [resumed.pane, resumed.orcaSession]))
       // Orca just refused this very relink: the row says so now, and the sidebar tries again on the normal backoff.
-      relinks.set(conversationKey({ conversation: resumed.conversation, orcaSession: resumed.orcaSession, paneKey: resumed.pane }), { failures: 1, at: Date.now(), sender: l.sender, code: 'unverifiable', error: note, runId: l.runId, runHandle: lineage.runs?.find((r) => r.id === l.runId)?.terminal ?? null })
+      relinks.set(conversationKey({ conversation: resumed.conversation, orcaSession: resumed.orcaSession, paneKey: resumed.pane }), { failures: 1, at: Date.now(), sender: l.sender, code: code === 'not_restartable' ? 'not_restartable' : 'unverifiable', error: note, runId: l.runId, runHandle: lineage.runs?.find((r) => r.id === l.runId)?.terminal ?? null })
       saveRelinks()
     } catch (e) { orca.log(`recording resumed lead ${l.dispatchId} failed: ${(e as Error).message}`) }
   }
@@ -1681,13 +1681,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     const fallback = new Map<string, string>()
     for (const l of ready) {
       let outcome = await restoreLead(run, l, l.sender!, nameOfCoordinator(snap, l.coordinator))
-      // Orca will not say a pre-reboot worker exited (worker_unverifiable): after a reboot, plain resume brings the conversation back, unlinked.
-      if (outcome.code === 'unverifiable') {
+      // Orca will not say a pre-reboot worker exited (worker_unverifiable), or has no worker it can continue for a relink follow-up (worker_not_restartable): plain resume brings the conversation back, unlinked (plainResumeApplies).
+      if (outcome.code === 'unverifiable' || outcome.code === 'not_restartable') {
         const refusedCode = outcome.code
         const tried = await restoreByResume(l, outcome, { boot: machineBoot(), conversation: readLeads()[l.dispatchId]?.conversation, coordinatorName: nameOfCoordinator(snap, l.coordinator), resume: resumeLostLead })
         outcome = tried.outcome
         fallback.set(l.dispatchId, tried.skipped ? `fallback skipped: ${tried.skipped}` : `fallback ran after ${refusedCode}: ${tried.resumed ? `resumed in ${tried.resumed.terminal}` : 'resume failed'}`)
-        if (tried.resumed) recordResumedUnlinked(l, tried.resumed, outcome.note ?? '')
+        if (tried.resumed) recordResumedUnlinked(l, tried.resumed, outcome.note ?? '', refusedCode)
       } else if (!outcome.ok) fallback.set(l.dispatchId, `fallback not tried (code ${outcome.code ?? 'none'})`)
       outcomes.push(outcome)
       if (outcome.note) { restoredHere.add(l.dispatchId); continue }
@@ -2313,8 +2313,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!route.mail) return { mailed: false, note: route.note }
     const o = await relinkLead(run, { dispatchId: entry.dispatchId, runId: fact?.runId ?? entry.runId, taskId: fact?.taskId ?? entry.taskId, coordinator: entry.coordinator, agentType: entry.agentType, terminal: null }, sender!, coordinatorName)
     // Orca cannot tell a pre-reboot worker exited: after a reboot, Orca's plain resume below brings it back, unlinked.
-    if (!o.restored) orca.log(restoreLogLine(o, refusedAfterReboot(o, machineBoot(), { startedAt: fact?.startedAt, endedAt: fact?.endedAt }) ? 'resume of its Asleep row: plain resume follows' : 'resume of its Asleep row: no plain resume (not the reboot refusal)'))
-    if (!o.restored && refusedAfterReboot(o, machineBoot(), { startedAt: fact?.startedAt, endedAt: fact?.endedAt })) return { mailed: false, note: resumedUnlinkedNote(coordinatorName) }
+    const plain = !o.restored && plainResumeApplies(o, machineBoot(), { startedAt: fact?.startedAt, endedAt: fact?.endedAt })
+    if (!o.restored) orca.log(restoreLogLine(o, plain ? 'resume of its Asleep row: plain resume follows' : 'resume of its Asleep row: no plain resume (not the reboot or not-restartable refusal)'))
+    if (plain) return { mailed: false, note: resumedUnlinkedNote(coordinatorName, o.code) }
     if (!o.restored) return { mailed: true, outcome: { ok: false, error: o.error ?? 'Orca did not reopen it. Nothing else was started.' } }
     try {
       const pane = terminalPane((await run(['terminal', 'show', '--terminal', o.restored.terminal]).catch(() => null))?.terminal)

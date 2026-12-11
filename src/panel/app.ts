@@ -860,7 +860,7 @@ async function restoreLeads(ids: string[], allKey?: string): Promise<void> {
     // Back by plain resume, without its coordinator link (Orca could not reopen it after a restart): restored, said so, never a failure.
     if (o.ok && o.note) ui.status.set(key, { text: 'Restored, not linked', tone: 'warn', detail: [o.note, ...(o.warnings ?? [])].join(' ') })
     else if (o.ok) ui.status.set(key, o.warnings?.length ? { text: 'Restored', tone: 'warn', detail: o.warnings.join(' ') } : { text: 'Restored', tone: 'ok' })
-    else ui.status.set(key, { ...failedStatus(o.error ?? 'Could not restore it', o.code === 'asleep' ? 'Open coordinator first' : o.code === 'capacity' ? 'No room' : o.code === 'unbound' ? 'Coordinator lost its run' : o.code === 'fresh' ? 'Started fresh' : o.code === 'unverifiable' ? "Orca can't reopen it" : "Couldn't restore"), ...(fenced.includes(o.dispatchId) ? { untilHeld: [o.dispatchId] } : {}) })
+    else ui.status.set(key, { ...failedStatus(o.error ?? 'Could not restore it', o.code === 'asleep' ? 'Open coordinator first' : o.code === 'capacity' ? 'No room' : o.code === 'unbound' ? 'Coordinator lost its run' : o.code === 'fresh' ? 'Started fresh' : o.code === 'unverifiable' || o.code === 'not_restartable' ? "Orca can't reopen it" : "Couldn't restore"), ...(fenced.includes(o.dispatchId) ? { untilHeld: [o.dispatchId] } : {}) })
     if (o.code === 'asleep' && o.coordinator && o.coordinator !== 'you' && !woken.has(o.coordinator)) { woken.add(o.coordinator); void wake(o.coordinator) }
   }
   if (allKey) {

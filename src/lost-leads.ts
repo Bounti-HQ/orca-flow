@@ -560,6 +560,7 @@ export function restoreFits(capacity: Capacity | null | undefined, n: number): {
 const REFUSAL_WORDS: [code: string, words: RegExp][] = [
   ['worker_unverifiable', /cannot tell whether Dispatch \S+ worker still runs|\bis unverifiable\b/i],
   ['worker_workspace_gone', /The workspace Dispatch \S+ worker ran in was removed/i],
+  ['worker_not_restartable', /has no worker Orca started that it can continue/i],
   ['consumer_fenced', /\bconsumer_fenced\b/]
 ]
 
@@ -582,6 +583,8 @@ function sendError(e: Error & { code?: string; data?: unknown }, lead: Pick<Lost
       return { code: 'workspace', error: `Its workspace was removed, so its conversation cannot be reopened there. Nothing was sent.` }
     case 'worker_unverifiable':
       return { code: 'unverifiable', error: e.message || `Orca cannot tell whether its old agent still runs (its process is unverifiable), so it starts no second one. Nothing was sent.` }
+    case 'worker_not_restartable':
+      return { code: 'not_restartable', error: e.message || `Orca has no worker it started for this lead's last dispatch that it can continue (no conversation is recorded for it). Nothing was sent.` }
     default:
       return { code: 'failed', error: e.message || 'Orca refused the restore.' }
   }
@@ -684,12 +687,25 @@ export function ownRestored(owners: Owners, coordinator: string, keys: (string |
 // update accepts it. Not after a reboot, the refusal stands and is told as it is.
 
 /** The row's words for a lead that came back by plain resume, without its coordinator link. */
-export const resumedUnlinkedNote = (coordinatorName: string): string =>
-  `Came back without its coordinator link: Orca could not reopen it after the restart. It runs on its own; ${coordinatorName} gets it back, linked, once an Orca update lets it (the sidebar keeps trying).`
+export const resumedUnlinkedNote = (coordinatorName: string, code: RestoreOutcome['code'] = 'unverifiable'): string => code === 'not_restartable'
+  ? `Came back without its coordinator link: Orca keeps no conversation for its last dispatch (a relink into a terminal Orca did not start), so it could not reopen it there. It runs on its own; ${coordinatorName} gets it back, linked, once Orca can relink it (the sidebar keeps trying).`
+  : `Came back without its coordinator link: Orca could not reopen it after the restart. It runs on its own; ${coordinatorName} gets it back, linked, once an Orca update lets it (the sidebar keeps trying).`
 
 /** Pure: whether Orca's refusal of a mail to a dead dispatch is the reboot case, for which plain resume is the way back. */
 export function refusedAfterReboot(outcome: Pick<RestoreOutcome, 'code'>, boot: number | null | undefined, dispatch: { startedAt?: number | null; endedAt?: number | null }): boolean {
   return outcome.code === 'unverifiable' && rebootedSince(boot, dispatch)
+}
+
+/**
+ * Pure: whether plain resume is the way back after Orca refused the mail: the reboot case
+ * (refusedAfterReboot), or `not_restartable`. That one is Orca saying no worker it started for the
+ * lead's last dispatch can be continued: the dispatch is a relink follow-up bound to a terminal Orca
+ * did not start, so it recorded no conversation for it. Orca follows a dispatch's follow-ups forward
+ * from whichever one is mailed (resolveWorkerLineageFacts), so mailing an earlier dispatch of the same
+ * lead ends on that same follow-up and the same refusal; only plain resume of the conversation is left.
+ */
+export function plainResumeApplies(outcome: Pick<RestoreOutcome, 'code'>, boot: number | null | undefined, dispatch: { startedAt?: number | null; endedAt?: number | null }): boolean {
+  return outcome.code === 'not_restartable' || refusedAfterReboot(outcome, boot, dispatch)
 }
 
 /** What Orca's plain resume of a conversation returned: its terminal, and its pane and Orca session when read. */
@@ -701,9 +717,11 @@ export type ResumedLead = { terminal: string; pane: string | null; orcaSession: 
  * provider conversation known and of its own agent, and its Orca worktree known).
  */
 export function resumeSkipped(lead: Pick<LostLead, 'agentType' | 'worktreeId' | 'startedAt' | 'lostAt'>, refused: Pick<RestoreOutcome, 'code'>, ctx: { boot: number | null; conversation: Conversation | null | undefined }): string | null {
-  if (refused.code !== 'unverifiable') return `not Orca's unverifiable refusal (code ${refused.code ?? 'none'})`
-  if (!ctx.boot) return 'boot time unknown'
-  if (!rebootedSince(ctx.boot, { startedAt: lead.startedAt, endedAt: lead.lostAt })) return `no reboot since its start/end (boot ${new Date(ctx.boot).toISOString()}, started ${lead.startedAt ? new Date(lead.startedAt).toISOString() : 'unknown'}, ended ${lead.lostAt ? new Date(lead.lostAt).toISOString() : 'unknown'})`
+  if (refused.code !== 'unverifiable' && refused.code !== 'not_restartable') return `not Orca's unverifiable or not-restartable refusal (code ${refused.code ?? 'none'})`
+  if (refused.code === 'unverifiable') {
+    if (!ctx.boot) return 'boot time unknown'
+    if (!rebootedSince(ctx.boot, { startedAt: lead.startedAt, endedAt: lead.lostAt })) return `no reboot since its start/end (boot ${new Date(ctx.boot).toISOString()}, started ${lead.startedAt ? new Date(lead.startedAt).toISOString() : 'unknown'}, ended ${lead.lostAt ? new Date(lead.lostAt).toISOString() : 'unknown'})`
+  }
   if (!ctx.conversation) return 'no conversation recorded in the ledger'
   if (!lead.agentType || ctx.conversation.agent !== lead.agentType) return `agent mismatch (lead ${lead.agentType ?? 'unknown'}, conversation ${ctx.conversation.agent})`
   if (!lead.worktreeId) return 'no worktreeId'
@@ -726,7 +744,7 @@ export async function restoreByResume(lead: Pick<LostLead, 'agentType' | 'worktr
   if (!conversation) return { outcome: refused, skipped: 'no conversation' }
   try {
     const got = await ctx.resume({ workspaceId: lead.worktreeId, agent: conversation.agent, sessionId: conversation.id })
-    const note = resumedUnlinkedNote(ctx.coordinatorName)
+    const note = resumedUnlinkedNote(ctx.coordinatorName, refused.code)
     return { outcome: { dispatchId: lead.dispatchId, ok: true, note, ...(got.starting ? { warnings: ['Its conversation is still starting in its terminal, which is shown.'] } : {}) }, resumed: { ...got, conversation } }
   } catch (e) {
     return { outcome: { dispatchId: lead.dispatchId, ok: false, code: 'failed', error: `Orca refused to reopen it with its coordinator link, and resuming its conversation on its own did not work either: ${(e as Error).message}` } }
@@ -921,7 +939,7 @@ export function relinkDecision(input: { running: boolean; idle: boolean; link: '
  */
 export const failureReason = (code: string, error?: string): UnlinkedReason => {
   const read = code === 'failed' || code === 'runtime_error' ? orcaRefusal({ code, message: error }) : code
-  return read === 'consumer_fenced' ? 'fenced' : read === 'unverifiable' || read === 'worker_unverifiable' ? 'orca_unverifiable' : 'failed'
+  return read === 'consumer_fenced' ? 'fenced' : read === 'unverifiable' || read === 'worker_unverifiable' ? 'orca_unverifiable' : read === 'not_restartable' || read === 'worker_not_restartable' ? 'orca_no_session' : 'failed'
 }
 
 /** Pure: the row's words for an unlinked lead, short and on hover. */
@@ -935,6 +953,7 @@ export function unlinkedWords(reason: UnlinkedReason, ctx: { coordinator: string
     case 'moved_on': return { label: `Unlinked · ${ctx.movedOn?.short ?? 'task moved on'}`, detail: `${lost} It is not relinked on its own: ${ctx.movedOn?.detail ?? 'its task moved on'}. Reattach continues it as a new task in ${ctx.coordinator}'s run (the earlier task stays as it is); or leave it to ${ctx.coordinator}.` }
     case 'elsewhere': return { label: 'Unlinked · runs twice', detail: `${lost} Its link is held by another terminal running the same conversation: close one of the two.` }
     case 'orca_unverifiable': return { label: "Unlinked · Orca can't relink yet", detail: `${lost} Orca cannot tell whether its old worker, started before the restart, still runs, so it refuses to relink it rather than start a second one. An Orca update fixes it; the sidebar keeps trying and relinks this lead by itself once Orca accepts it.` }
+    case 'orca_no_session': return { label: "Unlinked · Orca can't relink", detail: `${lost} Its last dispatch was a relink into a terminal Orca did not start, and Orca kept no conversation for it, so Orca refuses to continue it. It runs on its own; the sidebar keeps trying and relinks it once Orca accepts it.` }
     case 'failed': return { label: 'Unlinked · relink failed', detail: `${lost} The last relink failed: ${ctx.error || 'Orca refused it'}. The sidebar tries again later.` }
     case 'not_running': return { label: 'Unlinked', detail: `${lost} It is not running: Resume or Restore reopens it with its link.` }
   }
