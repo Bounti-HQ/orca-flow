@@ -52,7 +52,8 @@ import { reloadPlan, type ReloadScope } from './skill-reload.ts'
 import { codexReloadReadiness, ensureOwnCodexHooks } from './codex-hooks.ts'
 import { antigravityReloadReadiness, ensureOwnAntigravityHooks } from './antigravity-hooks.ts'
 import { reloadStatus, skillHash, syncActive, writeRequest } from '../skills/orca-flow/scripts/skill-reload.mjs'
-import { modelLabel as tsModelLabel, addNet, agentPids, isSpeedFile, logRoots, logsToRead, parseNettop, prune, readLogs, readSpeedStore, socketDelta, speedView, writeSpeedStore, type LogKind, type LogRoot, type SocketSnapshot, type TokenSpeedWire } from './token-speed.ts'
+import { watchWithFallback, wakes, stamps, type Stamps } from './watch.ts'
+import { modelLabel as tsModelLabel, addNet, agentPids, logRoots, logsToRead, parseNettop, prune, readLogs, readSpeedStore, socketDelta, speedView, writeSpeedStore, type LogKind, type LogRoot, type SocketSnapshot, type TokenSpeedWire } from './token-speed.ts'
 import { backfillSlice, flushUsage, openUsageStore, pruneUsage, readBackfill, readCoverage, readUsage, recordUsage, RETENTION_MS, startBackfill, writeBackfill, type BackfillRun, type Usage, type UsageStore } from './usage-store.ts'
 import { appendLinks, dispatchInfo, paneBinding, readLinks, readRouteLines, snapshotLinks, type DispatchInfo, type LinkRecord } from './usage-links.ts'
 import { ensureGoalsStub, ensureUsageStub, GOALS_PATH, USAGE_PATH } from './usage-open.ts'
@@ -1601,8 +1602,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
   // The status bar item keeps this worker running, so it can fill the item in right away.
   void refresh()
+  // While `orca plugin update` runs, this worker lets go of its file watch so the new one can have
+  // the FSEvents stream; a failed update takes it back. Set once the watch exists (below).
+  let releaseWatch: (updating: boolean) => void = () => {}
   const upd = updates(orca, dir, (state) => {
     updateState = state
+    releaseWatch(state.kind === 'updating')
     if (latest) orca.panels.post('sidebar.changed', shared(latest))
   }, () => linkSkill(true))
 
@@ -2500,19 +2505,33 @@ export default function activate(orca: OrcaWorkerApi): void {
   ;(summaryRefresh as unknown as { unref?: () => void }).unref?.()
   disposers.push(() => clearInterval(summaryRefresh))
 
-  // The summarizer and `orca-flow set` write here; a new summary should show without an event.
-  try {
-    mkdirSync(DATA_DIR, { recursive: true })
-    // The Token speed files change every 30 s and are no part of the snapshot.
-    const watcher = watch(DATA_DIR, { recursive: true }, (_event: string, name: string | null) => {
+  // The summarizer and `orca-flow set` write here; a new summary should show without an event. One
+  // recursive watch of the whole folder, filtered by name (wakes): on macOS every recursive watch of
+  // a process shares one FSEvents stream, so watching fewer folders would not spare the stream whose
+  // limit crashed 0.2.131's worker, and the snapshot reads files all over the folder's top level. A
+  // watch error falls back to polling (src/watch.ts), never to a crash.
+  try { mkdirSync(DATA_DIR, { recursive: true }) } catch {}
+  let polled: Stamps | null = null
+  const dataWatch = watchWithFallback({
+    path: DATA_DIR,
+    watch,
+    onChange: (name) => {
+      const kind = wakes(name)
       // A goal's file changed: only the goals list is read again, not the whole snapshot.
-      if (name && /^goals[\\/]/.test(name)) { if (!name.endsWith('.tmp')) goalsSoon(); return }
-      if (!isSpeedFile(name)) refreshSoon()
-    })
-    disposers.push(() => watcher.close())
-  } catch (e) {
-    orca.log(`not watching ${DATA_DIR}: ${(e as Error).message}`)
-  }
+      if (kind === 'goals') goalsSoon()
+      else if (kind === 'snapshot') refreshSoon()
+    },
+    poll: () => {
+      const now = stamps(DATA_DIR)
+      if (now.goals !== polled?.goals) goalsSoon()
+      if (now.snapshot !== polled?.snapshot) refreshSoon()
+      polled = now
+    },
+    log: (m) => orca.log(m)
+  })
+  disposers.push(() => dataWatch.dispose())
+  releaseWatch = (updating) => (updating ? dataWatch.pause() : dataWatch.resume())
+  releaseWatch((updateState as UpdateState).kind === 'updating')
 
   // Orca may stop an idle worker, and the watcher with it. An agent's summary lands ~10 s after
   // its turn ends, so look again then.
