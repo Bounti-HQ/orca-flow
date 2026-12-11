@@ -15,7 +15,12 @@ declare module 'node:fs' {
   export function mkdirSync(path: string, options?: { recursive?: boolean }): unknown
   export function readdirSync(path: string): string[]
   export function readFileSync(path: string, encoding: 'utf8'): string
-  export function watch(path: string, options: { recursive?: boolean }, listener: () => void): { close(): void }
+  /** An FSWatcher: an error after watch() returned (FSEvents' EMFILE) comes as an 'error' event, fatal without a listener. */
+  export interface FSWatcher {
+    close(): void
+    on(event: 'error', listener: (error: Error) => void): FSWatcher
+  }
+  export function watch(path: string, options: { recursive?: boolean }, listener: () => void): FSWatcher
 }
 declare module 'node:os' {
   export function homedir(): string
@@ -105,7 +110,7 @@ declare module 'node:fs' {
   export function realpathSync(path: string): string
 }
 declare module 'node:fs' {
-  export function watch(path: string, options: { recursive?: boolean }, listener: (event: string, filename: string | null) => void): { close(): void }
+  export function watch(path: string, options: { recursive?: boolean }, listener: (event: string, filename: string | null) => void): FSWatcher
 }
 declare module 'node:fs' {
   export function utimesSync(path: string, atime: number, mtime: number): void
