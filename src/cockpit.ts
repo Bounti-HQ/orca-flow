@@ -201,7 +201,8 @@ export async function closeSessions(run: Run, panes: string[]): Promise<{ closed
 
 /**
  * Re-checks right before removing: the worktree may have changed since the cockpit opened. Only an
- * agent mid-turn (Orca's working state) stops it; an idle, asking or blocked one is closed first.
+ * agent mid-turn (Orca's working state, not its monitoring mode) stops it; an idle, asking, blocked
+ * or background-only (monitoring) one is closed first, which ends its background job.
  */
 export async function removeWorktree(run: Run, row: WorkspaceRow | undefined, force = false): Promise<{ removed: boolean; reason?: string; branch?: string; dirty?: string[]; waivable?: boolean }> {
   if (!row) return { removed: false, reason: 'workspace not found' }

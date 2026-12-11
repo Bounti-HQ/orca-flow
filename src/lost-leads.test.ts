@@ -266,6 +266,8 @@ test('a lost lead’s menu takes Priority, Open PR and Remove worktree from its 
   assert.equal(lostMenuPlan(l, all, 'bounti', row({ folderOf: 'bounti' })).workspace?.canRemove, false)
   const working = { paneKey: 'p', state: 'working' } as AgentInfo
   assert.equal(lostMenuPlan(l, all, 'bounti', row({ agents: [working] })).workspace?.canRemove, false)
+  const watching = { paneKey: 'q', state: 'working', workingMode: 'monitoring' } as AgentInfo
+  assert.equal(lostMenuPlan(l, all, 'bounti', row({ agents: [watching] })).workspace?.canRemove, true, 'background work alone does not hide it')
   // With a sender or without, and with Restore all: the worktree part does not change.
   const many = [l, lead('b', 'bounti', null)]
   const asleep = lostMenuPlan(many[1], many, 'bounti', row({ pr }))

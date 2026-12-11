@@ -49,10 +49,17 @@ export const holdsWorkstream = (a: AgentInfo, pr?: WorkspaceRow['pr']) =>
 export const finished = (a: AgentInfo, pr?: WorkspaceRow['pr']) =>
   a.state !== 'working' && !asksYou(a) && !monitoring(a) && !holdsWorkstream(a, pr)
 
-/** An agent mid-turn in the worktree (Orca's working state, monitoring included): it keeps the worktree. */
-export const workingIn = (row: WorkspaceRow): AgentInfo | undefined => row.agents.find((a) => a.state === 'working')
+/**
+ * An agent mid-turn in the worktree: Orca's working state, but not its monitoring mode (the turn is
+ * done and only a background shell or Monitor runs). It keeps the worktree; background work does
+ * not, and the remove confirm names it (removeConfirmText in src/view.ts).
+ */
+export const workingIn = (row: WorkspaceRow): AgentInfo | undefined => row.agents.find((a) => a.state === 'working' && a.workingMode !== 'monitoring')
 
-/** The sidebar offers to remove a worktree only when it is not the main checkout and no agent there is mid-turn. */
+/**
+ * The sidebar offers to remove a worktree only when it is not the main checkout and no agent there
+ * is mid-turn. An agent that only runs background work does not hide it.
+ */
 export const canRemove = (row: WorkspaceRow): boolean => !row.main && !row.folderOf && !workingIn(row)
 
 // ---------- which worktree a lost lead ran in ----------
