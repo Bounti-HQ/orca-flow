@@ -295,7 +295,11 @@ Sessions, adopted, or made its main conversation (one made so earlier is taken o
 and the coordinator asks for its main conversation again).
 Its row says "Unlinked · Orca can't relink yet": an Orca update fixes it, and the sidebar keeps
 retrying on the normal backoff, so it relinks by itself once Orca accepts it. Not after a restart of
-the machine, the refusal is shown as Orca said it. A lead whose task was done before Orca restarted and that comes back in the same pane is not
+the machine, the refusal is shown as Orca said it. The same fallback, restart or not, covers
+`worker_not_restartable` ("has no worker Orca started that it can continue"): the lead's newest
+dispatch is a relink into a terminal Orca did not start, so Orca kept no conversation for it. Mail to an
+earlier dispatch of the lead does not help, since Orca follows the follow-ups forward to that same
+one; the conversation comes back by plain resume, and its row says "Unlinked · Orca can't relink". A lead whose task was done before Orca restarted and that comes back in the same pane is not
 unlinked: its row stays as it was, with Remove worktree. A row keeps its words while a relink is
 checked, so it never flips between linked and Unlinked.
 
